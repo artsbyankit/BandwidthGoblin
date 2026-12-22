@@ -1,0 +1,143 @@
+appId: com.artsbyankit.bandwidthgoblin
+productName: BandwidthGoblin
+# Shown in the macOS About window and Finder's Get Info, and in the Windows file properties.
+# BandwidthGoblin is built on Plexo by Anmol Kapil (MIT), whose copyright stays with it.
+copyright: Copyright © 2026 Anmol Kapil (Plexo) and BandwidthGoblin contributors
+afterPack: scripts/check-torrent-package.mjs
+directories:
+  buildResources: build
+# Only what the app runs from: the built code, its icons and package.json (electron-builder adds
+# the production node_modules on its own). Listing exclusions alone packed the whole project folder:
+# earlier builds in dist/, tests, design files, screenshots.
+files:
+  - out/**
+  - resources/**
+  - package.json
+  - '!**/*.map'
+  - '!**/.vscode/*'
+  # koffi ships prebuilds for every OS; it's loaded on Linux (network/deviceBinding.ts) and on
+  # Windows (download/sparseFile.ts).
+  - '!node_modules/koffi/{src,vendor,doc}/**'
+  - '!node_modules/koffi/build/koffi/!(linux_x64|linux_arm64|win32_x64|win32_arm64)/**'
+  # The app uses TCP peers only. simple-peer is patched to use browser globals instead of loading
+  # the native WebRTC polyfill; don't ship unused host-platform binaries in cross-platform builds.
+  - '!node_modules/node-datachannel/**'
+  - '!node_modules/webrtc-polyfill/**'
+  - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  # @sentry/node depends on its build-tool plugins (and through them the sentry command-line tool
+  # and a code parser), about 20 MB the app never loads: only its bundler-plugin exports use them.
+  - '!node_modules/sentry/**'
+  - '!node_modules/@sentry/bundler-plugins/**'
+  - '!node_modules/oxc-parser/**'
+  - '!node_modules/@oxc-parser/**'
+# The interface is English only (src/locales), so Chromium's own text (text-field menus and the
+# like) only needs English: the other ~50 languages are about 45 MB.
+electronLanguages: [en, en-US, en-GB]
+asarUnpack:
+  - resources/**
+win:
+  # No protocols or fileAssociations: the NSIS installer would register BandwidthGoblin as *the*
+  # handler for magnet links and .torrent files, taking them from a torrent client the user already
+  # has. A .torrent can still be opened with BandwidthGoblin through "Open with".
+  executableName: bandwidthgoblin
+  target:
+    - target: nsis
+      arch: [x64, arm64]
+nsis:
+  # No ${arch} on purpose: one installer holds both x64 and ARM64, and scripts/downloads.js reads an
+  # installer with no architecture in its name as exactly that. Add one here and update it there.
+  artifactName: ${name}-${version}-setup.${ext}
+  # Assisted installer instead of one-click, so users can choose the install folder (and drive).
+  # One-click always installs to %LOCALAPPDATA%\Programs with no way to change it.
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  shortcutName: ${productName}
+  uninstallDisplayName: ${productName}
+  createDesktopShortcut: always
+mac:
+  # Only the zips go by this name: the dmg has its own (dmg.artifactName).
+  artifactName: ${name}-${version}-${arch}-mac.${ext}
+  target:
+    - target: dmg
+      arch: [x64, arm64]
+    # Not for people: the app's updater installs from these (see src/main/updater.ts).
+    - target: zip
+      arch: [x64, arm64]
+  entitlementsInherit: build/entitlements.mac.plist
+  # Electron 44 (Chromium 152) runs on macOS 13 Ventura and later: set here too, so an older Mac
+  # says the app needs a newer macOS instead of the app failing to open.
+  minimumSystemVersion: '13.0'
+  # One map of Info.plist keys. Written as a list of maps, electron-builder applied none of them.
+  extendInfo:
+    NSDownloadsFolderUsageDescription: BandwidthGoblin saves downloaded files to your Downloads folder.
+    # Magnet links, .torrent and .nzb files can be opened with BandwidthGoblin, as one choice among
+    # others: it's never made the default over a client the user already has (LSHandlerRank).
+    # bandwidthgoblin:// is the app's own scheme, so registering it takes nothing from another app
+    # (Plexo keeps plexo://, so both can be installed side by side).
+    CFBundleURLTypes:
+      - CFBundleURLName: Magnet link
+        CFBundleURLSchemes: [magnet]
+      - CFBundleURLName: BandwidthGoblin
+        CFBundleURLSchemes: [bandwidthgoblin]
+    CFBundleDocumentTypes:
+      - CFBundleTypeName: Torrent
+        CFBundleTypeRole: Viewer
+        LSHandlerRank: Alternate
+        CFBundleTypeExtensions: [torrent]
+        LSItemContentTypes: [org.bittorrent.torrent]
+      - CFBundleTypeName: NZB
+        CFBundleTypeRole: Viewer
+        LSHandlerRank: Alternate
+        CFBundleTypeExtensions: [nzb]
+    # Declares what org.bittorrent.torrent is, for a Mac with no torrent client to declare it
+    UTImportedTypeDeclarations:
+      - UTTypeIdentifier: org.bittorrent.torrent
+        UTTypeDescription: BitTorrent document
+        UTTypeConformsTo: [public.data]
+        UTTypeTagSpecification:
+          public.filename-extension: [torrent]
+          public.mime-type: [application/x-bittorrent]
+  # Signed when CSC_LINK/CSC_KEY_PASSWORD are set, and then notarized when APPLE_API_KEY,
+  # APPLE_API_KEY_ID and APPLE_API_ISSUER are (see .github/workflows/release.yml). An unsigned
+  # build still works, but can't update itself: macOS only installs signed updates.
+dmg:
+  artifactName: ${name}-${version}-${arch}.${ext}
+linux:
+  target:
+    - target: AppImage
+      arch: [x64, arm64]
+    - target: deb
+      arch: [x64, arm64]
+    - target: rpm
+      arch: [x64, arm64]
+    # Plain archive for distros without FUSE or a native package (AUR packagers, NixOS, etc.):
+    # extract and run ./bandwidthgoblin. Doesn't update itself, like the .deb and .rpm.
+    - target: tar.gz
+      arch: [x64, arm64]
+  # Names the .tar.gz, which has no options of its own. Without it the x64 archive would carry no
+  # architecture, and scripts/downloads.js would read it as one file for every machine. The deb and
+  # rpm sections below keep their usual names, since they'd otherwise inherit this one.
+  artifactName: ${name}-${version}-${arch}.${ext}
+  maintainer: BandwidthGoblin <https://github.com/artsbyankit/BandwidthGoblin>
+  category: Utility
+  # Offered for magnet links, .torrent and .nzb files ("Open with"), not made their default.
+  mimeTypes:
+    [
+      x-scheme-handler/magnet,
+      application/x-bittorrent,
+      application/x-nzb,
+      x-scheme-handler/bandwidthgoblin
+    ]
+appImage:
+  artifactName: ${name}-${version}-${arch}.${ext}
+deb:
+  artifactName: ${name}_${version}_${arch}.${ext}
+rpm:
+  artifactName: ${name}-${version}.${arch}.${ext}
+npmRebuild: false
+# Where the app looks for updates. Builds never publish themselves (--publish never): the release
+# workflow uploads them, with the latest*.yml files the updater reads.
+publish:
+  provider: github
+  owner: artsbyankit
+  repo: BandwidthGoblin

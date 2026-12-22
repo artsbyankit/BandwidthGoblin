@@ -1,0 +1,1701 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BandwidthGoblin preview</title>
+<style>
+  :root {
+    /* What's downloading: YouTube red, torrents green, everything else blue */
+    --yt: #e5401f;
+    --yt-grad: linear-gradient(90deg, #c41e1a, #e5401f 55%, #f47321);
+    --tor: #8cb33a;
+    --tor-grad: linear-gradient(90deg, #4e9a3a, #8cb33a 55%, #c3d23c);
+    --web: #3b74e0;
+    --web-grad: linear-gradient(90deg, #2753c4, #3b74e0 55%, #5ea2f0);
+    --oth: #8a63ec;
+    /* Each network keeps its own colour, as in Plexo */
+    --n1: #3aa79a;
+    --n2: #d9a441;
+    --n3: #8a7fd1;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    min-height: 100vh;
+    display: grid; place-items: center; gap: 14px; padding: 20px;
+    background: #e7e5e1;
+    font: 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "SF Mono", ui-monospace, Menlo, monospace; }
+
+  /* ---------- Themes ---------- */
+  .window {
+    --ink: #17181b; --muted: #8b8d93; --faint: #b9bbbf;
+    --line: rgba(23, 24, 27, 0.07);
+    --bg: #f6f4f1;
+    --card: #fff; --card-line: rgba(23, 24, 27, 0.06);
+    --hover: rgba(23, 24, 27, 0.035);
+    --seg: #ebe9e5; --seg-on: #fff; --seg-on-ink: #17181b;
+    --track: #eeedea;
+    --button: #17181b; --button-ink: #fff;
+    --strip: rgba(255, 255, 255, 0.55);
+    --field: #fff;
+  }
+  .window.blueprint {
+    --ink: #fff; --muted: rgba(255, 255, 255, 0.62); --faint: rgba(255, 255, 255, 0.35);
+    --line: rgba(255, 255, 255, 0.13);
+    --card: rgba(255, 255, 255, 0.07); --card-line: rgba(255, 255, 255, 0.15);
+    --hover: rgba(255, 255, 255, 0.06);
+    --seg: rgba(255, 255, 255, 0.1); --seg-on: rgba(255, 255, 255, 0.92);
+    --track: rgba(255, 255, 255, 0.16);
+    --button: #fff;
+    --strip: rgba(255, 255, 255, 0.07);
+    --field: rgba(255, 255, 255, 0.09);
+  }
+  .window[data-theme="blue"] {
+    --base: #0b2f92;
+    --bg:
+      radial-gradient(620px 340px at 20% 30%, rgba(40, 100, 230, 0.55), transparent 70%),
+      radial-gradient(700px 300px at 85% 75%, rgba(20, 70, 200, 0.5), transparent 70%),
+      radial-gradient(460px 460px at 70% 5%, rgba(3, 18, 80, 0.7), transparent 70%),
+      #0b2f92;
+    --grid: rgba(255, 255, 255, 0.035); --major: rgba(255, 255, 255, 0.1); --mark: rgba(255, 255, 255, 0.75);
+    --seg-on-ink: #0b2f92; --button-ink: #0b2f92;
+    --solid: #133da8; --solid-2: #1c49b8;
+  }
+  .window[data-theme="green"] {
+    --base: #064733;
+    --bg:
+      radial-gradient(600px 320px at 25% 35%, rgba(30, 130, 95, 0.55), transparent 70%),
+      radial-gradient(680px 300px at 80% 70%, rgba(15, 105, 75, 0.5), transparent 70%),
+      radial-gradient(440px 440px at 60% 0%, rgba(2, 30, 22, 0.7), transparent 70%),
+      #064733;
+    --grid: rgba(226, 214, 140, 0.04); --major: rgba(226, 214, 140, 0.15); --mark: rgba(226, 214, 140, 0.85);
+    --seg-on-ink: #064733; --button-ink: #064733;
+    --solid: #0a5841; --solid-2: #10664c;
+  }
+  .window[data-theme="orange"] {
+    --base: #a8280e;
+    --bg:
+      linear-gradient(115deg, transparent 16%, rgba(240, 120, 60, 0.55) 28%, transparent 42%, rgba(240, 120, 60, 0.45) 58%, transparent 72%),
+      radial-gradient(600px 460px at 20% 80%, rgba(130, 25, 5, 0.6), transparent 70%),
+      #b8360f;
+    --grid: transparent; --major: transparent; --mark: rgba(255, 255, 255, 0.8);
+    --seg-on-ink: #a8280e; --button-ink: #a8280e;
+    --solid: #982309; --solid-2: #86200a;
+  }
+
+  .window {
+    position: relative;
+    width: 1100px; height: 720px;
+    border-radius: 14px; overflow: hidden;
+    background: var(--bg); color: var(--ink);
+    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.18), 0 0 0 0.5px rgba(0, 0, 0, 0.18);
+    display: grid; grid-template-columns: 372px 1fr;
+  }
+  /* Blueprint grid: fine 16px cells, a heavier line every 5 */
+  /* Coloured themes use solid surfaces, no frosted glass */
+  .window.blueprint { --card: var(--solid); --strip: var(--solid); --field: var(--solid); --seg: var(--solid-2); }
+  .window.blueprint .item, .window.blueprint .nets, .window.blueprint .actions .main { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .window.blueprint .actions .round { background: var(--solid); border-color: var(--line); }
+  .window.blueprint .actions .main { background: #fff; color: var(--base); border: 0; }
+  .window::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.4s;
+    background:
+      linear-gradient(var(--major) 1px, transparent 1px) 0 0 / 80px 80px,
+      linear-gradient(90deg, var(--major) 1px, transparent 1px) 0 0 / 80px 80px,
+      linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 16px 16px,
+      linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 16px 16px;
+  }
+  .window.blueprint::before { opacity: 1; }
+  .window[data-theme="orange"]::before {
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Cpath d='M24 20v8M20 24h8' stroke='white' stroke-opacity='.16' stroke-width='1'/%3E%3C/svg%3E") 0 0 / 48px 48px;
+  }
+  .window::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0.2; mix-blend-mode: soft-light;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+  #guides { position: absolute; inset: 0; pointer-events: none; opacity: 0.45; }
+  .window > section { position: relative; z-index: 1; min-width: 0; }
+
+  /* Shared bits */
+  .round { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--line); color: var(--ink); background: transparent; }
+  .switch { width: 28px; height: 16px; border-radius: 8px; background: var(--track); position: relative; flex: none; transition: background 0.2s; cursor: pointer; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: left 0.2s; }
+  .switch.on { background: var(--ink); }
+  .blueprint .switch.on { background: #fff; }
+  .blueprint .switch.on::after { background: var(--base); }
+  .switch.on::after { left: 14px; }
+  .seg { display: flex; padding: 3px; border-radius: 14px; background: var(--seg); }
+  .seg span { padding: 3px 10px; border-radius: 11px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
+  .seg span.on { background: var(--seg-on); color: var(--seg-on-ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
+
+  /* ---------- Left: the selected download ---------- */
+  .hero { position: relative; overflow: clip; display: flex; flex-direction: column; padding: 16px 22px 20px; transition: background 0.6s; }
+
+  /* Speed-driven light: soft EQ bars under everything, blurred until you barely see them */
+  #eq { position: absolute; left: -30px; right: -30px; bottom: 0; height: 58%; z-index: 0; pointer-events: none; filter: blur(16px); opacity: var(--eq-opacity, 0.5); transition: opacity 0.4s; }
+  .hero > *:not(#eq) { position: relative; z-index: 1; }
+  .window[data-dark] #eq { --eq-opacity: 0.28; }
+  .window.loud #eq { --eq-opacity: 1; filter: blur(6px); }
+  /* The speed motion is for the Simple layout only */
+  .window:not(.simple) #eq { display: none; }
+  .titlebar { display: flex; align-items: center; gap: 8px; height: 22px; }
+  .lights { display: flex; gap: 8px; margin-right: 12px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; }
+  .lights i:nth-child(2) { background: #febc2e; }
+  .lights i:nth-child(3) { background: #28c840; }
+  .brand { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; }
+
+  .speedbox { margin-top: 26px; padding: 14px 16px 16px; text-align: center; border: 1px solid transparent; transition: background 0.4s; }
+  .window[data-theme="blue"] .speedbox, .window[data-theme="green"] .speedbox { background: var(--base); border-color: var(--mark); }
+  .file { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .status { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+  .speed { margin-top: 10px; font-variant-numeric: tabular-nums; font-weight: 200; font-size: 76px; line-height: 1; letter-spacing: -3px; }
+  .speed small { font-size: 20px; letter-spacing: 0; font-weight: 300; margin-left: 4px; }
+  .sub { margin-top: 10px; font-size: 12px; color: var(--muted); display: flex; justify-content: center; gap: 14px; }
+  .sub b { color: var(--ink); font-weight: 500; }
+  .cap { display: inline-block; margin-top: 8px; font-size: 11px; color: var(--faint); }
+
+  .chart { margin-top: 14px; }
+  /* Older readings fade out on the left instead of stopping at a hard edge */
+  #chart { -webkit-mask-image: linear-gradient(90deg, transparent, #000 32%); mask-image: linear-gradient(90deg, transparent, #000 32%); }
+  .chart .labels { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .chart .labels b { color: var(--ink); font-weight: 500; letter-spacing: 0; }
+
+  .nets {
+    margin-top: 14px; border-radius: 16px; padding: 4px 12px;
+    background: var(--strip); border: 1px solid var(--line);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  }
+  .net { display: grid; grid-template-columns: 10px 1fr auto 40px 28px; gap: 10px; align-items: center; height: 36px; font-size: 12.5px; }
+  .net + .net { border-top: 1px solid var(--line); }
+  .net i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .net .sp { text-align: right; font-variant-numeric: tabular-nums; }
+  .net .share { text-align: right; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .net.off { color: var(--muted); }
+  .net.off i { opacity: 0.35; }
+
+  /* Chunk map: waiting chunks are barely there, downloading ones glow, finished ones are solid */
+  /* Five rows are visible; the map slides down by itself to keep the chunks in progress in view */
+  /* Solid tiles, cut cleanly on a row boundary (height set from the tile size in the script) */
+  .chunkwin { margin-top: 8px; height: 60px; overflow: hidden; flex-shrink: 0; }
+  .chunks { display: grid; grid-template-columns: repeat(22, 1fr); gap: 3px; padding: 0; transition: transform 0.9s cubic-bezier(0.4, 0, 0.2, 1); }
+  /* Like Plexo: every chunk is a small rounded tile that fills from left to right as it downloads */
+  /* Empty: just a hairline outline. Downloading: fills from left to right. Done: solid. */
+  .chunks i { position: relative; aspect-ratio: 1; border-radius: 3px; overflow: hidden; --tile: #000; box-shadow: inset 0 0 0 0.75px var(--tile); }
+  .window[data-dark] .chunks i { --tile: #fff; }
+  .chunks i b { position: absolute; top: 0; bottom: 0; left: 0; width: 0; background: var(--tile); transition: width 0.6s linear; }
+  @media (prefers-reduced-motion: reduce) { .chunks i.dl { animation: none; } }
+  .chunk-label { margin-top: 16px; font-size: 10.5px; color: var(--muted); transition: color 0.8s ease, filter 0.35s ease, opacity 0.35s ease !important; }
+
+  /* One shape per connection; after the tenth, the shapes start again */
+  .window.blueprint .chunk-label { color: var(--muted); }
+
+  .actions { margin-top: auto; display: flex; align-items: center; justify-content: center; gap: 14px; color: #fff; }
+  .actions .round { width: 40px; height: 40px; color: #fff; border-color: rgba(255, 255, 255, 0.4); background: rgba(255, 255, 255, 0.12); }
+  .actions .main { width: 58px; height: 58px; background: rgba(255, 255, 255, 0.22); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+
+  /* ---------- Right: everything else ---------- */
+  .side { display: flex; flex-direction: column; min-height: 0; }
+  .toolbar { display: flex; align-items: center; gap: 8px; padding: 12px 18px; }
+  .filter { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; padding: 6px 8px; margin-left: -8px; border-radius: 10px; }
+  .toolbar .spacer { flex: 1; }
+  .search { display: flex; align-items: center; gap: 7px; width: 190px; height: 30px; padding: 0 10px; border-radius: 15px; background: var(--field); border: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  .search kbd { margin-left: auto; font: 10px "SF Mono", ui-monospace, monospace; color: var(--faint); }
+  .netbtn { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 8px; border-radius: 15px; border: 1px solid var(--line); font-size: 12px; }
+  .netbtn .stack { display: flex; }
+  .netbtn .stack i { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--card); margin-left: -3px; }
+  .newdl { height: 30px; padding: 0 14px 0 11px; border-radius: 15px; border: 0; background: var(--button); color: var(--button-ink); display: flex; align-items: center; gap: 6px; font: 500 12.5px inherit; font-family: inherit; }
+
+  .list { flex: 1; overflow: hidden; padding: 0 18px; }
+  .group { display: flex; align-items: baseline; gap: 10px; height: 34px; padding-top: 12px; margin-top: 6px; font-size: 14px; letter-spacing: -0.01em; color: var(--ink); }
+  .group sup { font-size: 9px; color: var(--muted); margin-left: -8px; }
+  .group b { font-weight: 500; color: var(--ink); letter-spacing: 0; font-size: 11px; }
+  .group .act { margin-left: auto; letter-spacing: 0; font-size: 11.5px; color: var(--muted); }
+  .box { width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--faint); flex: none; }
+
+  .item .box, .group .box { display: none; }
+  .item:hover .box, .group:hover .box { display: block; }
+  .item > div[style] { flex: 1; }
+  .item {
+    display: flex; gap: 12px; align-items: center; cursor: default;
+    padding: 10px 14px; margin-bottom: 6px;
+    background: var(--card); border: 1px solid var(--card-line); border-radius: 16px;
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  }
+  .item.selected { box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 35%, transparent); }
+  .badge { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; font: 600 9px "SF Mono", ui-monospace, monospace; letter-spacing: 0.04em; background: var(--seg); color: var(--muted); position: relative; }
+  .badge::after { content: ""; position: absolute; right: -2px; bottom: -2px; width: 9px; height: 9px; border-radius: 50%; background: var(--c); border: 2px solid var(--card); }
+  .blueprint .badge::after { border-color: transparent; box-shadow: 0 0 0 1.5px rgba(255,255,255,.7); }
+  .name { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar { height: 3px; border-radius: 2px; background: var(--track); margin-top: 7px; overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 2px; background: var(--c); }
+  .blueprint .bar i { background: #fff; }
+  .end { text-align: right; min-width: 76px; }
+  .pct { font-size: 22px; font-weight: 300; letter-spacing: -0.5px; line-height: 1; }
+  .pct small { font-size: 11px; color: var(--muted); letter-spacing: 0; }
+  .rate { font-size: 11px; color: var(--muted); margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .chip { font-size: 11.5px; padding: 5px 12px; border-radius: 13px; background: var(--seg); display: inline-block; }
+  .warn { color: var(--yt); }
+  .blueprint .warn { color: #ffd3cc; }
+  .yt { --c: var(--yt); } .tor { --c: var(--tor); } .web { --c: var(--web); }
+
+  .statusbar {
+    display: flex; align-items: center; gap: 14px;
+    height: 44px; padding: 0 18px; border-top: 1px solid var(--line);
+    font-size: 11.5px; color: var(--muted); white-space: nowrap;
+  }
+  .statusbar .spacer { flex: 1; }
+  .statusbar .item-s { display: flex; align-items: center; gap: 6px; }
+  .statusbar .round { width: 26px; height: 26px; }
+  .allow { width: 48px; height: 3px; border-radius: 2px; background: var(--track); overflow: hidden; }
+  .allow i { display: block; height: 100%; width: 25%; background: var(--ink); }
+
+  .themes { display: flex; gap: 5px; padding: 3px; border-radius: 14px; background: var(--seg); }
+  .themes button { width: 18px; height: 18px; border-radius: 50%; padding: 0; cursor: pointer; border: 1px solid rgba(0, 0, 0, 0.12); outline: 1.5px solid transparent; outline-offset: 1.5px; }
+  .themes button.on { outline-color: var(--ink); }
+  .themes [data-t="plexo"] { background: linear-gradient(135deg, #f6f4f1 50%, #17181b 50%); }
+  .themes [data-t="orange"] { background: #c4421a; }
+  .themes [data-t="blue"] { background: #0b2f92; }
+  .themes [data-t="green"] { background: #064733; }
+
+  /* Layout switch */
+  .window.simple .only-detailed { display: none !important; }
+  .window:not(.simple) .only-simple { display: none !important; }
+  .titlebar .view { margin-left: auto; }
+  .titlebar .view span { padding: 2px 9px; font-size: 11px; }
+
+  /* Simple layout */
+  .stats {
+    margin-top: 28px; display: grid; grid-template-columns: repeat(3, 1fr);
+    padding: 14px 6px; border-radius: 18px;
+    background: var(--strip); border: 1px solid var(--line);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+    text-align: center; font-size: 13px; font-variant-numeric: tabular-nums;
+  }
+  .window.blueprint .stats { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .stats div + div { border-left: 1px solid var(--line); }
+  .nicon {
+    display: grid; place-items: center; width: 30px; height: 30px; margin: -4px auto 4px;
+    border: 0; border-radius: 50%; background: transparent; color: var(--ink); cursor: pointer; padding: 0;
+    transition: background 0.15s;
+  }
+  button.nicon:hover { background: var(--seg); }
+  .nicon.fixed { cursor: default; }
+  .picker {
+    position: absolute; z-index: 6; display: none;
+    grid-template-columns: repeat(4, 34px); gap: 4px; padding: 8px;
+    border-radius: 16px; background: var(--sheet); color: var(--ink);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18), 0 0 0 1px var(--line);
+  }
+  .hero > #picker.picker { position: absolute; z-index: 6; }
+  .picker.open { display: grid; animation: rise 0.16s cubic-bezier(0.16, 1, 0.3, 1); }
+  .picker button { width: 34px; height: 34px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); display: grid; place-items: center; cursor: pointer; }
+  .picker button:hover { background: var(--seg); }
+  .picker button.on { background: var(--seg); box-shadow: inset 0 0 0 1px var(--line); }
+  .stats span { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .sside { padding: 18px 22px 20px; display: flex; flex-direction: column; height: 100%; }
+  .sside .tabs span { padding: 5px 16px; font-size: 12.5px; border-radius: 13px; }
+  .add { width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--button); color: var(--button-ink); display: grid; place-items: center; }
+  h2 { font-size: 15px; font-weight: 600; margin-bottom: 12px; }
+  .slist { display: flex; flex-direction: column; gap: 10px; }
+  .sitem { background: var(--card); border: 1px solid var(--card-line); border-radius: 18px; padding: 14px 16px; }
+  .sitem .row { display: flex; align-items: baseline; gap: 12px; }
+  .sitem .name { flex: 1; font-size: 13.5px; }
+  .big { font-size: 26px; font-weight: 300; letter-spacing: -0.6px; }
+  .big small { font-size: 12px; color: var(--muted); letter-spacing: 0; }
+  .kind { display: inline-flex; align-items: center; gap: 5px; }
+  .kind::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+  .sbar { height: 4px; border-radius: 2px; background: var(--track); margin: 12px 0 8px; overflow: hidden; }
+  .sbar i { display: block; height: 100%; border-radius: 2px; background: var(--c); }
+  .blueprint .sbar i { background: #fff; }
+  .foot { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+  .sitem.done { display: flex; align-items: center; gap: 12px; }
+  .check { width: 26px; height: 26px; border-radius: 50%; background: var(--seg); color: var(--ink); display: grid; place-items: center; flex: none; }
+
+
+  /* Plexo theme, dark (follows the Mac's appearance) */
+  .window[data-theme="plexo"][data-dark] {
+    /* OLED: true black everywhere it can be, surfaces only just above it */
+    --ink: #ececec; --muted: #8a8c92; --faint: #55575c;
+    --line: rgba(255, 255, 255, 0.09);
+    --bg: #000; --base: #000;
+    --card: #0d0d0f; --card-line: rgba(255, 255, 255, 0.08);
+    --seg: #161618; --seg-on: #2a2b2e; --seg-on-ink: #fff;
+    --track: #1f2023; --button: #ececec; --button-ink: #000;
+    --strip: #0d0d0f; --field: #0d0d0f;
+  }
+  .window[data-theme="plexo"][data-dark] .switch.on::after { background: #000; }
+  .window[data-theme="plexo"][data-dark] .switch:not(.on) { background: #1f2023; }
+  .window[data-theme="plexo"][data-dark] .switch:not(.on)::after { background: #5c5d61; box-shadow: none; }
+  /* A hairline between the two sides, so the left panel reads as its own surface */
+  .hero { box-shadow: inset -1px 0 0 rgba(23, 24, 27, 0.07); }
+  .window[data-dark] .hero { box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.12); }
+
+  /* New download window */
+  .window { --sheet: #fff; --sheet-field: #f3f2ef; }
+  .window[data-dark] { --sheet: #0d0d0f; --sheet-field: #18181a; }
+  .window.blueprint { --sheet: var(--solid); --sheet-field: var(--solid-2); }
+  .scrim { position: absolute; inset: 0; z-index: 5; display: none; place-items: center; background: rgba(10, 10, 12, 0.28); }
+  .scrim.open { display: grid; animation: fade 0.18s ease-out; }
+  @keyframes fade { from { opacity: 0; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px) scale(0.985); } }
+  .sheet {
+    width: 460px; padding: 22px; border-radius: 24px;
+    background: var(--sheet); color: var(--ink);
+    box-shadow: 0 30px 70px rgba(0, 0, 0, 0.25), 0 0 0 1px var(--line);
+    animation: rise 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .sheet h3 { font-size: 16px; font-weight: 600; margin-bottom: 16px; }
+  .sheet .link { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; border-radius: 14px; background: var(--sheet-field); font-size: 13px; }
+  .sheet .link span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sheet .found { display: flex; gap: 12px; align-items: center; margin: 14px 2px 18px; }
+  .sheet .thumb { width: 64px; height: 40px; border-radius: 9px; flex: none; background: linear-gradient(135deg, #8fc46a, #3d7d3a 60%, #e8d27a); }
+  .sheet .found .t { font-size: 13px; font-weight: 500; line-height: 1.3; }
+  .sheet .found .m { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .field { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 12px; min-height: 40px; font-size: 12.5px; }
+  .field + .field { border-top: 1px solid var(--line); }
+  .field > label { color: var(--muted); }
+  .field .seg span { padding: 4px 10px; }
+  .field .val { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+  .sheet .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+  .sheet .btns button { height: 34px; padding: 0 16px; border-radius: 17px; font: 500 13px inherit; font-family: inherit; cursor: pointer; border: 1px solid var(--line); background: transparent; color: var(--ink); }
+  .sheet .btns .go { background: var(--button); color: var(--button-ink); border: 0; }
+  .add, .newdl { cursor: pointer; }
+  .sitem { transition: opacity 0.2s; }
+  .sitem.hidden { display: none; }
+
+  /* YouTube: deep red into orange */
+  .yt .bar i, .yt .sbar i { background: var(--yt-grad); }
+  .tor .bar i, .tor .sbar i { background: var(--tor-grad); }
+  .web .bar i, .web .sbar i { background: var(--web-grad); }
+
+  /* The left panel's glow takes the colour of what's downloading, and fades between colours */
+  @property --g1 { syntax: '<color>'; inherits: true; initial-value: #8e8f93; }
+  @property --g2 { syntax: '<color>'; inherits: true; initial-value: #2c2d30; }
+  .window[data-theme="plexo"] .hero {
+    transition: --g1 1.6s ease, --g2 1.6s ease;
+    background: linear-gradient(180deg, #f2f0ed 0%, #eeece9 48%, color-mix(in srgb, var(--g1) 22%, #eeece9) 64%, var(--g1) 84%, var(--g2) 100%);
+  }
+  .window[data-theme="plexo"][data-dark] .hero {
+    background: linear-gradient(180deg, #000 0%, #000 50%, color-mix(in srgb, var(--g2) 14%, #000) 68%, color-mix(in srgb, var(--g2) 50%, #000) 88%, color-mix(in srgb, var(--g1) 62%, #000) 100%);
+  }
+  .window[data-type="yt"] { --g1: #e5401f; --g2: #b31b16; }
+  .window[data-type="tor"] { --g1: #a3c43c; --g2: #4f8d2f; }
+  .window[data-type="web"] { --g1: #3d7be0; --g2: #1c48a8; }
+  .window[data-type="oth"] { --g1: #8f6cf0; --g2: #5434b8; }
+
+  b.nsp { font-weight: inherit; }
+  .bar i, .sbar i { transition: width 1s linear; }
+
+
+  /* ---------- Fine-tune (after Studio Plato): one weight, square corners, hairlines, text filters ---------- */
+  .window:not([data-dark]) { --bg: #fff; --card: #fff; --muted: #808080; --line: rgba(0, 0, 0, 0.09); --card-line: rgba(0, 0, 0, 0.09); --seg: #f2f2f1; }
+  .window { font-weight: 500; }
+  .name, .file, h2, .filter, .brand, .sheet h3 { font-weight: 500; }
+  h2, .filter, .sheet h3 { letter-spacing: -0.02em; }
+  .ptool { padding: 0; margin-bottom: 26px; align-items: baseline; height: auto; gap: 26px; }
+  .ptool h2 { font-size: 24px; margin: 0; }
+  .ftabs { display: flex; gap: 20px; font-size: 16px; letter-spacing: -0.01em; }
+  .ftabs span { color: var(--muted); cursor: pointer; transition: color 0.2s; }
+  .ftabs span:hover, .ftabs span.on { color: var(--ink); }
+  .ftabs sup { font-size: 9px; margin-left: 2px; }
+  .cta { width: auto; height: 32px; padding: 0 16px; border-radius: 999px; font: 500 13px/1 inherit; font-family: inherit; align-self: center; }
+  .chip, .show { background: transparent; border: 1px solid var(--line); color: var(--muted); }
+  .chip:hover, .show:hover { color: var(--ink); }
+  /* One corner language everywhere: rounded. Pills for controls, soft cards, rounder sheets */
+  .newdl, .cta, .search, .netbtn, .chip, .show, .sheet .btns button, .seg, .demo button { border-radius: 999px; }
+  .seg span { border-radius: 999px; }
+  .sitem, .item, .stats, .nets { border-radius: 14px; }
+  .sheet { border-radius: 22px; }
+  .sheet .link, .sheet .thumb { border-radius: 12px; }
+  .picker { border-radius: 16px; }
+  .picker button { border-radius: 10px; }
+  .badge { border-radius: 10px; }
+  .bar, .bar i, .sbar, .sbar i { border-radius: 999px; }
+  .box { border-radius: 5px; }
+  .cta { padding: 0 18px; }
+  .window { border-radius: 18px; }
+  /* Layout switch reads like a nav: grey text, the current one underlined */
+  .titlebar .view { background: none; padding: 0; gap: 10px; }
+  .titlebar .view span { padding: 0 0 2px; border-radius: 0; background: none !important; box-shadow: none !important; color: var(--muted); }
+  .titlebar .view span.on { color: var(--ink); box-shadow: inset 0 -1px 0 var(--ink) !important; }
+  /* One "sit back" treatment, used everywhere: the same blur, fade and timing as the Simple / Detailed switch.
+     Things that matter less wear it, and come into focus when you reach for them. */
+  .window { --quiet-blur: blur(1px); --quiet-opacity: 0.8; --quiet-ease: filter 0.35s ease, opacity 0.35s ease; }
+  .titlebar .view span { cursor: pointer; transition: color 0.35s ease, var(--quiet-ease); }
+  .titlebar .view span:not(.on), .quiet, .group .act, .chunkwin { filter: var(--quiet-blur); opacity: var(--quiet-opacity); }
+  .quiet, .group .act, .chunkwin { transition: var(--quiet-ease); }
+  .titlebar .view span:not(.on):hover,
+  .statusbar:hover .quiet, .group:hover .act, .group .act:focus-visible,
+  .chunkwin:hover, .chunk-label:has(+ .chunkwin:hover), .chunk-label.quiet:hover, .chunk-label.quiet:hover + .chunkwin { filter: none; opacity: 1; }
+
+  /* ---------- Situations: the glow says what's going on ---------- */
+  .window[data-sit="paused"] .hero { --g1: #a7a8ac !important; --g2: #6d6e72 !important; }
+  .window[data-sit="error"] .hero { --g1: #d39283 !important; --g2: #a35a4b !important; }
+  .window[data-sit="empty"] .hero { --g1: #eeece9 !important; --g2: #eeece9 !important; }
+  .window[data-sit="empty"][data-dark] .hero { --g1: #000 !important; --g2: #000 !important; }
+  .window[data-sit="paused"] #eq, .window[data-sit="error"] #eq, .window[data-sit="empty"] #eq { opacity: 0 !important; transition: opacity 1.2s; }
+
+  /* Empty screen */
+  .side { position: relative; }
+  .ready, .emptystate { display: none; }
+  .window[data-sit="empty"] :is(.slist, .list, .ftabs, .stats, .chart, .nets, .chunkwin, .chunk-label, .actions, .speedbox .speed, .speedbox .sub, .cap, .statusbar .quiet) { display: none !important; }
+  .window[data-sit="empty"] .ready { display: block; margin-top: 14px; font-size: 56px; font-weight: 200; letter-spacing: -2px; color: var(--ink); }
+  .window[data-sit="empty"] .emptystate {
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+    position: absolute; inset: 0; justify-content: center; text-align: center;
+    animation: rise 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .emptystate .et { font-size: 18px; letter-spacing: -0.02em; color: var(--ink); }
+  .emptystate .es { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+  .window:not(.simple)[data-sit="empty"] .speedbox.only-detailed .ready { display: none; }
+
+  /* Finishing: a row folds away, then reappears under Finished */
+  .fold { overflow: hidden; transition: height 0.45s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.35s ease, margin 0.45s ease, padding 0.45s ease, border-width 0.45s ease; }
+  .arrive { animation: arrive 0.6s cubic-bezier(0.16, 1, 0.3, 1); }
+  @keyframes arrive { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+  .kind { white-space: nowrap; }
+
+  /* ================= Micro-animations ================= */
+  :root { --spring: cubic-bezier(0.34, 1.4, 0.5, 1); --out: cubic-bezier(0.16, 1, 0.3, 1); }
+  button, .round, .chip, .cta, .newdl, .seg span { transition: transform 0.18s var(--out); }
+  button:active, .round:active, .chip:active, .newdl:active { transform: scale(0.96); }
+
+  /* Toggle squash: the knob stretches a little as it slides, and eases gently into place */
+  .switch::after { transition: left 0.42s cubic-bezier(0.65, 0, 0.35, 1), background 0.3s; }
+  .switch { transition: background 0.42s cubic-bezier(0.65, 0, 0.35, 1); }
+  .switch.moving::after { animation: squash 0.42s cubic-bezier(0.65, 0, 0.35, 1); }
+  .switch.on.moving::after { animation-name: squash-r; }
+  /* Moving right the knob grows ahead of itself; moving left it grows ahead to the left. Both shrink back softly. */
+  @keyframes squash { 0% { width: 12px; margin-left: 0; } 45% { width: 16px; margin-left: -4px; } 100% { width: 12px; margin-left: 0; } }
+  @keyframes squash-r { 0% { width: 12px; } 45% { width: 16px; } 100% { width: 12px; } }
+
+  /* Tap pill glide: one pill per segmented control; its front edge leads, the back edge follows */
+  .seg.glide { position: relative; }
+  .seg.glide > span { position: relative; z-index: 1; }
+  .seg.glide > span.on { background: none !important; box-shadow: none !important; }
+  .seg .pill { position: absolute; top: 3px; bottom: 3px; left: 3px; right: 3px; border-radius: 999px; background: var(--seg-on); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); pointer-events: none; }
+
+  /* Magnetic button */
+  .round.main { transition: transform 0.45s var(--spring); }
+  .round.main svg { transition: transform 0.45s var(--spring); }
+  .round.main.pull, .round.main.pull svg { transition-duration: 0.12s; transition-timing-function: linear; }
+  /* The pet: left alone, the pause button is a little face (the two bars are its eyes, plus a tiny v
+     mouth). Come close and it turns back into a pause button. */
+  .round.main svg { overflow: visible; transition: transform 0.45s var(--spring), rotate 0.6s var(--spring), translate 0.6s var(--spring), scale 0.5s var(--spring); }
+  /* The same size in Simple and Detailed: a slightly larger button and face, strokes kept at the icons' 1.6 px */
+  .actions .round.main { width: 64px; height: 64px; }
+  .actions.only-simple .round.main { width: 78px; height: 78px; }
+  .actions.only-simple .round.main svg { width: 48px; height: 48px; }
+  .actions .round.main svg { width: 40px; height: 40px; scale: 1.3; }
+  /* As a face it fills about half the button; up close it shrinks back to a normal pause glyph */
+  .actions .round.main.awake svg { scale: 0.8; }
+  /* The pet lives in a glass marble: no blur, a soft highlight and rim, and its face rolls around the
+     sphere (moving toward where it looks and turning away from you, like a fisheye) */
+  /* Flat 2D disc (no blur, no highlight); the face is painted on a sphere inside it and rolls over
+     the surface as it looks around, see rollFace() */
+  .actions .round.main { position: relative; overflow: hidden; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  /* Callouts float just outside the disc, like in anime: z Z z when sleepy, ? when curious, ! when
+     surprised, a sweat drop when sad, an anger mark when angry, small hearts when pleased */
+  .petwrap { position: relative; display: inline-grid; }
+  .callout { position: absolute; left: 78%; top: -2px; pointer-events: none; color: #fff; font: 600 12px/1 var(--sans, system-ui); opacity: 0;
+    animation: float-up 1.9s ease-out forwards; }
+  .callout svg { display: block; }
+  .callout.z { font-size: 10px; } .callout.z.big { font-size: 16px; font-weight: 700; }
+  .callout.pop { animation: pop-out 1.3s var(--spring) forwards; }
+  .callout.drip { left: 76%; top: 4px; animation: drip 1.6s ease-in forwards; }
+  @keyframes float-up { 0% { opacity: 0; translate: 0 4px; scale: 0.6; } 20% { opacity: 0.9; } 100% { opacity: 0; translate: 14px -26px; scale: 1.1; } }
+  @keyframes pop-out { 0% { opacity: 0; scale: 0.2; rotate: -20deg; } 25% { opacity: 1; scale: 1.15; rotate: 8deg; } 40% { scale: 1; rotate: 0deg; } 80% { opacity: 1; } 100% { opacity: 0; translate: 0 -4px; } }
+  @keyframes drip { 0% { opacity: 0; translate: 0 -2px; } 25% { opacity: 0.95; } 100% { opacity: 0; translate: 0 12px; } }
+  @media (prefers-reduced-motion: reduce) { .callout { animation-duration: 0.01s !important; } }
+  .round.main .eye { transform-box: fill-box; transform-origin: center; fill: currentColor; fill-opacity: 1;
+    translate: var(--ex) var(--ey, -1.4px);
+    scale: var(--sx, 1) 1; rotate: var(--er, 0deg);
+    height: calc(14px * var(--sy, 0.5)); y: calc(12px - 7px * var(--sy, 0.5));
+    transition: translate 0.5s var(--spring), scale 0.45s var(--spring), height 0.45s var(--spring), y 0.45s var(--spring), rotate 0.45s var(--spring), fill-opacity 0.3s ease, opacity 0.2s ease; }
+  .round.main .eye.l { --ex: -1.8px; } .round.main .eye.r { --ex: 1.8px; }
+  .round.main .heart.l { translate: -1.8px 0; } .round.main .heart.r { translate: 1.8px 0; }
+  .round.main .mouth { fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+    d: path('M11.1 15.5 L12 16.8 L12.9 15.5'); transition: d 0.45s var(--spring), opacity 0.25s ease; }
+  /* moods */
+  .round.main[data-mood=happy] .eye { --sy: 0.07; }
+  .round.main[data-mood=happy] .mouth, .round.main[data-mood=wink] .mouth { d: path('M10.6 15.6 L12 17 L13.4 15.6'); }
+  .round.main[data-mood=happy] svg { animation: hop 0.6s var(--spring); }
+  .round.main[data-mood=wink] .eye.r { --sy: 0.07; }
+  .round.main[data-mood=curious] svg { rotate: 12deg; }
+  .round.main[data-mood=curious] .eye.l { --sy: 0.42; } .round.main[data-mood=curious] .eye.r { --sy: 0.62; --ey: -2px; }
+  .round.main[data-mood=curious] .mouth { d: path('M11.5 16.2 L12 16.25 L12.5 16.2'); }
+  .round.main[data-mood=grumpy] .eye { --sy: 0.38; --ey: -0.8px; } .round.main[data-mood=grumpy] .eye.l { --er: -28deg; } .round.main[data-mood=grumpy] .eye.r { --er: 28deg; }
+  .round.main[data-mood=grumpy] .mouth, .round.main[data-mood=worried] .mouth { d: path('M11 16.9 L12 15.9 L13 16.9'); }
+  .round.main[data-mood=worried] .eye { --sy: 0.42; } .round.main[data-mood=worried] .eye.l { --er: 18deg; } .round.main[data-mood=worried] .eye.r { --er: -18deg; }
+  .round.main[data-mood=sleepy] .eye { --sy: 0.1; --ey: -0.4px; }
+  .round.main[data-mood=sleepy] .mouth { d: path('M11.3 16.3 L12 16.35 L12.7 16.3'); }
+  .round.main[data-mood=sleepy] svg { animation: breathe 3.2s ease-in-out infinite; }
+  .round.main[data-mood=surprised] .eye { --sy: 0.68; --ey: -1.8px; }
+  .round.main[data-mood=surprised] .mouth { d: path('M11.6 16.3 L12 16.6 L12.4 16.3'); }
+  .round.main .heart { fill: currentColor; stroke: none; scale: 0; opacity: 0; transition: scale 0.5s var(--spring), opacity 0.2s ease; }
+  .round.main[data-mood=love] .eye { --sx: 0; --sy: 0; }
+  .round.main[data-mood=love] .heart { scale: 1; opacity: 1; animation: beat 0.7s ease-in-out 0.4s 2; }
+  .round.main[data-mood=love] .mouth { d: path('M10.6 15.6 L12 17 L13.4 15.6'); }
+  @keyframes beat { 50% { scale: 1.25; } }
+  /* shy: eyes squeezed shut and glancing down-away, head ducked */
+  .round.main[data-mood=shy] .eye { --sy: 0.07; --ey: 0px; }
+  .round.main[data-mood=shy] .mouth { d: path('M11.5 16.4 L12 16.75 L12.5 16.4'); }
+  .round.main[data-mood=shy] svg { rotate: -10deg; translate: 0 1px; }
+  /* angry: a sharper slant than grumpy, and a small shake */
+  .round.main[data-mood=angry] .eye { --sy: 0.34; --ey: -0.6px; } .round.main[data-mood=angry] .eye.l { --er: -38deg; } .round.main[data-mood=angry] .eye.r { --er: 38deg; }
+  .round.main[data-mood=angry] .mouth { d: path('M10.8 17 L12 15.8 L13.2 17'); }
+  .round.main[data-mood=angry] svg { animation: shake 0.45s ease-in-out 2; }
+  @keyframes shake { 25% { translate: -1px 0; } 75% { translate: 1px 0; } }
+  /* sad: droopy outer corners, eyes low */
+  .round.main[data-mood=worried] .eye { --ey: -0.6px; }
+  /* awake: the face becomes the pause button */
+  .round.main.awake .eye { --ex: 0px; --ey: 0px; --sx: 1; --sy: 1; --er: 0deg; fill-opacity: 0; }
+  /* Eyes can also widen (laughing); x keeps each eye centred as its width changes */
+  .round.main .eye { width: calc(3.2px * var(--sw, 1)); transition-property: translate, scale, height, y, width, x, rotate, fill-opacity, opacity; transition-duration: 0.45s; }
+  .round.main .eye.l { x: calc(8.6px - 1.6px * var(--sw, 1)); } .round.main .eye.r { x: calc(15.4px - 1.6px * var(--sw, 1)); }
+  /* Parts that only show for a moment: eyebrows, U-shaped eyes, the ω mouth and the open grin */
+  .round.main :is(.brow, .ueye, .mw, .mo) { fill: none; stroke-width: 1.6; stroke-linecap: round; opacity: 0; transition: opacity 0.3s ease, d 0.45s var(--spring); }
+  /* content: eyes squeezed shut into wide flat bars, an open grin */
+  .round.main[data-mood=content] .eye { --sw: 1.9; --sy: 0.15; --ey: -0.8px; }
+  .round.main[data-mood=content] .mouth { opacity: 0; } .round.main[data-mood=content] .mo { opacity: 1; }
+  .round.main[data-mood=content] svg { animation: hop 0.5s var(--spring) 2; }
+  /* owo: little ring eyes under slanted brows, ω mouth */
+  .round.main[data-mood=owo] .eye { --sy: 0.24; --ey: -0.6px; fill-opacity: 0; }
+  .round.main[data-mood=owo] .brow { opacity: 1; }
+  .round.main[data-mood=owo] .brow.l { d: path('M5 6.4 Q6.6 6.7 8.1 7.1'); } .round.main[data-mood=owo] .brow.r { d: path('M15.9 7.1 Q17.4 6.7 19 6.4'); }
+  .round.main[data-mood=owo] .mouth { opacity: 0; } .round.main[data-mood=owo] .mw { opacity: 1; }
+  /* skeptical: one eye narrowed under a low brow, the other wide under a raised arch, a flat mouth */
+  .round.main[data-mood=skeptical] .eye.l { --sy: 0.3; --ey: -0.4px; } .round.main[data-mood=skeptical] .eye.r { --sy: 0.62; --ey: -1.6px; --sw: 1.15; }
+  .round.main[data-mood=skeptical] .brow { opacity: 1; }
+  .round.main[data-mood=skeptical] .brow.l { d: path('M4.9 7.6 Q6.8 7.9 8.6 8.6'); } .round.main[data-mood=skeptical] .brow.r { d: path('M15.2 4.4 Q17.2 2.2 19.2 4.4'); }
+  .round.main[data-mood=skeptical] .mouth { d: path('M11 16.9 L12 16.7 L13.1 16.4'); }
+  .round.main[data-mood=skeptical] svg { rotate: -6deg; }
+  /* bliss: U-shaped eyes, a small ω */
+  .round.main[data-mood=bliss] .eye { --sy: 0.07; opacity: 0; } .round.main .ueye { stroke-width: 2.2; } .round.main[data-mood=bliss] .ueye { opacity: 1; }
+  .round.main[data-mood=bliss] .mouth { opacity: 0; } .round.main[data-mood=bliss] .mw { opacity: 1; d: path('M11 15.9 Q11.1 16.9 11.6 16.8 Q12 16.7 12 16.2 Q12 16.7 12.4 16.8 Q12.9 16.9 13 15.9'); }
+  .round.main[data-mood=bliss] svg { animation: sway 1.4s ease-in-out; }
+  @keyframes sway { 25% { rotate: -7deg; } 75% { rotate: 7deg; } }
+  /* the brows also come in briefly for anger and sadness */
+  .round.main:is([data-mood=angry], [data-mood=worried]) .brow { opacity: 1; }
+  .round.main[data-mood=angry] .brow.l { d: path('M4.9 5.8 Q6.8 6.6 8.6 7.8'); } .round.main[data-mood=angry] .brow.r { d: path('M15.4 7.8 Q17.2 6.6 19.1 5.8'); }
+  .round.main[data-mood=worried] .brow.l { d: path('M5 7.6 Q6.6 6.8 8.4 6'); } .round.main[data-mood=worried] .brow.r { d: path('M15.6 6 Q17.4 6.8 19 7.6'); }
+  .round.main.awake :is(.brow, .ueye, .mw, .mo) { opacity: 0 !important; }
+  /* falling asleep: heavy lids that droop shut */
+  .round.main[data-mood=drowsy] .eye { --sy: 0.26; --ey: -0.6px; transition-duration: 0.9s; }
+  .round.main[data-mood=drowsy] .mouth { d: path('M11.3 16.3 L12 16.35 L12.7 16.3'); }
+  .round.main[data-mood=drowsy] svg { rotate: 8deg; translate: 0 1px; transition-duration: 1.2s; }
+  /* waking up: a big yawn with eyes shut, then a stretch */
+  .round.main[data-mood=yawn] .eye { --sy: 0.07; --sw: 1.3; --ey: -1px; }
+  .round.main[data-mood=yawn] .mouth { opacity: 0; }
+  .round.main[data-mood=yawn] .mo { opacity: 1; d: path('M11 15.2 L13 15.2 Q13.3 18.6 12 18.6 Q10.7 18.6 11 15.2 Z'); }
+  .round.main[data-mood=yawn] svg { animation: stretch 1s ease-in-out; }
+  @keyframes stretch { 40% { scale: 1.22 1.42; translate: 0 -1px; } 70% { scale: 1.36 1.24; } }
+  .round.main.awake .mouth { opacity: 0; d: path('M11.3 15.2 L12 15.2 L12.7 15.2'); }
+  .round.main.blink .eye { animation: blink 0.22s ease-in-out; }
+  /* While paused (or stuck on a link) the button means Resume: up close the bars give way to a play triangle */
+  .round.main .play { fill: none; opacity: 0; scale: 0.4; transform-origin: 12px 12px; transition: opacity 0.25s ease, scale 0.45s var(--spring); }
+  .window[data-sit=paused] .round.main.awake .play, .window[data-sit=error] .round.main.awake .play { opacity: 1; scale: 1; }
+  .window[data-sit=paused] .round.main.awake .eye, .window[data-sit=error] .round.main.awake .eye { --sx: 0.2; --sy: 0.2; opacity: 0; }
+  .round.main .eye { opacity: 1; }
+  /* A press squishes it, and it answers with a blink */
+  .round.main.boop svg { animation: boop 0.38s var(--spring); }
+  @keyframes boop { 35% { scale: 1.45 1.1; } 70% { scale: 1.2 1.4; } }
+  .actions .round.main.awake.boop svg { animation-name: boop-small; }
+  @keyframes boop-small { 35% { scale: 0.9 0.68; } 70% { scale: 0.74 0.88; } }
+  @keyframes blink { 50% { height: 0.8px; y: 11.6px; } }
+  @keyframes hop { 40% { translate: 0 -2.5px; } }
+  @keyframes breathe { 50% { translate: 0 0.6px; } }
+  @media (prefers-reduced-motion: reduce) { .round.main .eye, .round.main .mouth, .round.main .heart, .round.main svg { transition: none; animation: none !important; } }
+  @media (prefers-reduced-motion: reduce) { .round.main.blink rect { animation: none; } }
+
+  /* Origin-aware menu: the icon picker grows out of the icon you clicked */
+  .picker.open { animation: grow 0.26s var(--out); }
+  @keyframes grow { from { opacity: 0; transform: scale(0.4); } to { opacity: 1; transform: none; } }
+
+  /* Hold to confirm: a ring (or underline) fills while you hold, and drains back if you let go early */
+  @property --hold { syntax: '<number>'; inherits: false; initial-value: 0; }
+  .round.hold { position: relative; }
+  .round.hold::after {
+    content: ""; position: absolute; inset: -3px; border-radius: 50%;
+    background: conic-gradient(currentColor calc(var(--hold) * 360deg), transparent 0);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
+    pointer-events: none;
+  }
+  .act.hold { cursor: pointer; background: linear-gradient(currentColor, currentColor) no-repeat 0 100% / calc(var(--hold) * 100%) 1px; padding-bottom: 1px; }
+  .round.hold.held { animation: pop 0.4s var(--spring); }
+  @keyframes pop { 50% { transform: scale(1.12); } }
+
+  /* Search expand: the icon unrolls into a field and slides aside */
+  .search { position: relative; width: 30px; padding: 0; overflow: hidden; cursor: text; transition: width 0.42s var(--out), background 0.3s; }
+  .search svg { position: absolute; left: 8px; top: 8px; transform: rotate(-90deg); transition: left 0.42s var(--out), transform 0.42s var(--out); }
+  .search input { flex: 1; min-width: 0; margin-left: 30px; border: 0; outline: 0; background: none; color: var(--ink); font: inherit; font-size: 12px; opacity: 0; transform: translateX(-8px); transition: opacity 0.25s ease 0.12s, transform 0.42s var(--out); }
+  .search input::placeholder { color: var(--muted); }
+  .search kbd { opacity: 0; margin-right: 10px; transition: opacity 0.2s ease 0.15s; }
+  .search.open { width: 210px; }
+  .search.open svg { left: 10px; transform: none; }
+  .search.open input { opacity: 1; transform: none; }
+  .search.open kbd { opacity: 1; }
+
+  /* Skeleton handoff: the shimmer sweeps across and reveals the found video, no hard swap */
+  .found { position: relative; }
+  .skel { position: absolute; inset: 0; display: none; gap: 12px; align-items: center; pointer-events: none; }
+  .skel .st { width: 64px; height: 40px; border-radius: 12px; }
+  .skel .sl { display: block; height: 9px; width: 150px; border-radius: 99px; position: absolute; left: 76px; top: 8px; }
+  .skel .sl.short { width: 96px; top: 24px; }
+  .skel i { background: linear-gradient(90deg, var(--seg) 30%, color-mix(in srgb, var(--seg) 40%, var(--sheet)) 50%, var(--seg) 70%) 0 0 / 300% 100%; animation: shimmer 1.1s linear infinite; }
+  @keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+  .found.loading .skel { display: flex; }
+  .found.loading > :not(.skel) { opacity: 0; }
+  .found.reveal > :not(.skel) { -webkit-mask: linear-gradient(90deg, #000 40%, transparent 60%) 100% 0 / 260% 100% no-repeat; mask: linear-gradient(90deg, #000 40%, transparent 60%) 100% 0 / 260% 100% no-repeat; animation: unveil 0.7s var(--out) forwards; }
+  .found.reveal .skel { display: flex; animation: fadeout 0.5s ease forwards; }
+  @keyframes unveil { from { -webkit-mask-position: 100% 0; mask-position: 100% 0; } to { -webkit-mask-position: 0 0; mask-position: 0 0; } }
+  @keyframes fadeout { to { opacity: 0; } }
+
+  /* Button to progress: the button becomes the bar, then turns back */
+  .sheet .btns .go { position: relative; overflow: hidden; }
+  .sheet .btns .go::before { content: ""; position: absolute; inset: 0; transform-origin: left; transform: scaleX(0); background: color-mix(in srgb, #fff 26%, transparent); }
+  .sheet .btns .go span { position: relative; display: inline-block; transition: opacity 0.2s, transform 0.3s var(--out); }
+  .sheet .btns .go.busy::before { transition: transform 1.3s cubic-bezier(0.5, 0, 0.3, 1); transform: scaleX(1); }
+  .sheet .btns .go.busy span { opacity: 0.85; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .switch.moving::after, .picker.open, .round.hold.held, .found.reveal > *, .skel i { animation: none !important; }
+    .seg .pill, .search, .search *, .round.main, .round.main svg { transition: none !important; }
+  }
+
+  .demo { display: flex; gap: 6px; align-items: center; font-size: 12px; color: #55575d; }
+  .demo button { border: 1px solid rgba(0, 0, 0, 0.1); background: #fff; padding: 6px 12px; border-radius: 14px; cursor: pointer; font: inherit; color: #17181b; }
+  .demo button.on { background: #17181b; color: #fff; }
+  #moods { margin-top: -10px; flex-wrap: wrap; row-gap: 8px; }
+  .moods-label { font-size: 12px; line-height: 1.25; margin-right: 6px; } .moods-label small { color: #8a8c92; font-size: 10.5px; }
+  .demo button.moodchip { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 8px 7px; border-radius: 14px; min-width: 58px; font-size: 11px; }
+  .demo button.moodchip:hover { border-color: rgba(0, 0, 0, 0.25); }
+  .mini-slot { display: grid; place-items: center; }
+  .round.main.mini { width: 38px; height: 38px; border: none; background: #17181b; color: #fff; overflow: hidden; pointer-events: none; }
+  .round.main.mini svg { width: 24px; height: 24px; scale: 1.3; }
+  .round.main.mini.awake svg { scale: 0.8; }
+  .note { font-size: 12px; color: #6b6d72; }
+</style>
+</head>
+<body>
+<div class="demo">
+  Downloading now:
+  <button data-type="yt">YouTube</button>
+  <button data-type="tor">Torrent</button>
+  <button data-type="web">Direct link</button>
+  <button data-type="oth">Usenet / Telegram</button>
+  <button data-type="multi" class="on">Several at once</button>
+  <span style="width:14px"></span>
+  <button id="loud">Make the motion easier to see</button>
+  <span style="width:14px"></span>
+  Situation:
+  <button data-sit="" class="on">Downloading</button>
+  <button data-sit="paused">All paused</button>
+  <button data-sit="error">Link problem</button>
+  <button data-sit="empty">No downloads</button>
+  <button id="finishOne">Finish a download</button>
+  <span style="width:14px"></span>
+  Appearance:
+  <button data-dark="auto" class="on">Follow device</button>
+  <button data-dark="">Light</button>
+  <button data-dark="1">Dark</button>
+</div>
+<div class="demo" id="moods">
+  <span class="moods-label">Pet moods<br><small>click to play on the button</small></span>
+  <button class="moodchip" data-mood=""><span class="mini-slot" data-face=""></span>Neutral</button>
+  <button class="moodchip" data-mood="happy"><span class="mini-slot" data-face="happy"></span>Happy</button>
+  <button class="moodchip" data-mood="wink"><span class="mini-slot" data-face="wink"></span>Wink</button>
+  <button class="moodchip" data-mood="curious"><span class="mini-slot" data-face="curious"></span>Curious</button>
+  <button class="moodchip" data-mood="surprised"><span class="mini-slot" data-face="surprised"></span>Surprised</button>
+  <button class="moodchip" data-mood="sleepy"><span class="mini-slot" data-face="sleepy"></span>Sleepy</button>
+  <button class="moodchip" data-mood="worried"><span class="mini-slot" data-face="worried"></span>Sad</button>
+  <button class="moodchip" data-mood="angry"><span class="mini-slot" data-face="angry"></span>Angry</button>
+  <button class="moodchip" data-mood="grumpy"><span class="mini-slot" data-face="grumpy"></span>Grumpy</button>
+  <button class="moodchip" data-mood="love"><span class="mini-slot" data-face="love"></span>Hearts</button>
+  <button class="moodchip" data-mood="shy"><span class="mini-slot" data-face="shy"></span>Shy</button>
+  <button class="moodchip" data-mood="content"><span class="mini-slot" data-face="content"></span>Content</button>
+  <button class="moodchip" data-mood="owo"><span class="mini-slot" data-face="owo"></span>owo</button>
+  <button class="moodchip" data-mood="skeptical"><span class="mini-slot" data-face="skeptical"></span>Skeptical</button>
+  <button class="moodchip" data-mood="bliss"><span class="mini-slot" data-face="bliss"></span>uwu</button>
+  <button class="moodchip" data-mood="awake"><span class="mini-slot" data-face="awake"></span>Pause</button>
+</div>
+
+<div class="window simple" id="win" data-theme="plexo" data-type="multi">
+  <svg id="guides"></svg>
+
+  <!-- The selected download, in detail -->
+  <section class="hero">
+    <canvas id="eq"></canvas>
+    <div class="titlebar">
+      <div class="lights"><i></i><i></i><i></i></div>
+      <div class="brand">
+        <svg class="mark" width="13" height="15" viewBox="190 110 367 410" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M 345 217 C 331 174 315 120 272 117 C 229 117 193 204 194 300 C 194 451 259 512 373 516 C 487 512 551 453 553 300 C 553 194 515 118 475 118 C 437 112 403 181 402 217 Z M 293 342 L 293 419 C 293 431 303 441 315 441 C 327 441 337 431 337 419 L 337 342 C 337 330 327 320 315 320 C 303 320 293 330 293 342 Z M 409 342 L 409 419 C 409 431 419 441 431 441 C 443 441 453 431 453 419 L 453 342 C 453 330 443 320 431 320 C 419 320 409 330 409 342 Z"/></svg>
+        BandwidthGoblin
+      </div>
+      <div class="seg view" title="Layout"><span data-v="simple" class="on">Simple</span><span data-v="detailed">Detailed</span></div>
+    </div>
+
+    <div class="speedbox only-simple" style="margin-top:56px">
+      <div class="status" id="sStatus" style="font-size:13px">Downloading 2 files</div>
+      <div class="ready">Ready</div>
+      <div class="speed" style="font-size:88px"><span class="speedNum">48.2</span><small>MB/s</small></div>
+      <div class="sub"><span>Today: 12.6 GB</span><span>About 2 min left</span></div>
+    </div>
+    <div class="stats only-simple">
+      <div><button class="nicon" data-net="home-wifi" title="Change icon"></button><b class="nsp" data-i="0">31.4 MB/s</b><span>Home Wi-Fi</span></div>
+      <div><button class="nicon" data-net="iphone-usb" title="Change icon"></button><b class="nsp" data-i="1">16.8 MB/s</b><span>iPhone USB</span></div>
+      <div><span class="nicon fixed"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M4 7h16M4 12h10M4 17h6"/></svg></span>2 of 4<span>Downloads</span></div>
+    </div>
+
+    <div class="speedbox only-detailed">
+      <div class="file" id="dFile">Big Buck Bunny 4K.mkv</div>
+      <div class="status" id="dStatus">youtube.com · 2160p · 3 subtitle languages</div>
+      <div class="speed"><span class="speedNum">48.2</span><small>MB/s</small></div>
+      <div class="sub"><span><b id="dPct">61%</b></span><span id="dSize">1.9 of 3.1 GB</span><span id="dLeft">25 s left</span></div>
+      <span class="cap">Limit 60 MB/s</span>
+    </div>
+
+    <div class="chart only-detailed">
+      <svg id="chart" width="100%" height="84" viewBox="0 0 328 84" preserveAspectRatio="xMidYMid meet" style="overflow:hidden;display:block"></svg>
+      <div class="labels"><span>Average <b>41.7 MB/s</b></span><span>Peak <b>52.9 MB/s</b></span></div>
+    </div>
+
+    <div class="nets only-detailed">
+      <div class="net"><i></i><span>Home Wi-Fi</span><span class="sp nsp" data-i="0">31.4 MB/s</span><span class="share">65%</span><span class="switch on"></span></div>
+      <div class="net"><i></i><span>iPhone USB</span><span class="sp nsp" data-i="1">16.8 MB/s</span><span class="share">35%</span><span class="switch on"></span></div>
+      <div class="net off"><i></i><span>Ethernet</span><span class="sp">Off</span><span class="share">—</span><span class="switch"></span></div>
+    </div>
+
+    <div class="chunk-label only-detailed quiet">12 streams · Saving to ~/Downloads</div>
+    <div class="chunkwin only-detailed" id="chunkwin"><div class="chunks" id="chunks"></div></div>
+
+    <div class="actions only-simple" style="flex-direction:column;gap:10px;font-size:13px">
+      <div class="round main" title="Pause all"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="5" width="3.2" height="14" rx="1"/><rect x="13.8" y="5" width="3.2" height="14" rx="1"/></svg></div>
+      <span id="pauseLabel" style="color:#fff">Pause all</span>
+    </div>
+    <div class="picker" id="picker" role="menu" aria-label="Choose an icon"></div>
+    <div class="actions only-detailed">
+      <div class="round" title="Show in folder"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></div>
+      <div class="round main" title="Pause"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="5" width="3.2" height="14" rx="1"/><rect x="13.8" y="5" width="3.2" height="14" rx="1"/></svg></div>
+      <div class="round hold" title="Hold to cancel"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 6l12 12M18 6 6 18"/></svg></div>
+    </div>
+  </section>
+
+  <!-- The list -->
+  <section class="side">
+    <div class="only-simple sside">
+      <div class="toolbar ptool">
+        <h2>Downloads</h2>
+        <span class="spacer"></span>
+        <div class="ftabs"><span class="on">All<sup>4</sup></span><span>Active<sup>3</sup></span><span>Done<sup>1</sup></span></div>
+        <button class="add cta" title="New download">New download</button>
+      </div>
+      <div class="slist">
+        <div class="sitem yt" data-state="active">
+          <div class="row"><div class="name">Big Buck Bunny 4K</div><div class="big">61<small>%</small></div></div>
+          <div class="meta"><span class="kind">YouTube</span> · 2160p · 3 subtitle languages</div>
+          <div class="sbar"><i style="width:61%"></i></div>
+          <div class="foot"><span>1.9 of 3.1 GB</span><span>25 s left</span></div>
+        </div>
+        <div class="sitem tor" data-state="active">
+          <div class="row"><div class="name">ubuntu-26.04-desktop-amd64.iso</div><div class="big">55<small>%</small></div></div>
+          <div class="meta"><span class="kind">Torrent</span> · 42 peers</div>
+          <div class="sbar"><i style="width:55%"></i></div>
+          <div class="foot"><span>3.4 of 6.2 GB</span><span>1 min 40 s left</span></div>
+        </div>
+        <div class="sitem web" data-state="active">
+          <div class="row"><div class="name">Blender-5.1-macos-arm64.dmg</div><div class="big" style="color:var(--faint)">0<small>%</small></div></div>
+          <div class="meta"><span class="kind">Direct link</span> · Queued</div>
+        </div>
+        <div class="sitem yt done" data-state="done">
+          <div class="check"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m5 12 5 5 9-10"/></svg></div>
+          <div style="flex:1;min-width:0">
+            <div class="name">Me at the zoo.mkv</div>
+            <div class="meta"><span class="kind">YouTube</span> · 521.9 KB · English, German subtitles</div>
+          </div>
+          <span class="chip">Show</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="toolbar only-detailed">
+      <div class="filter">All downloads <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></div>
+      <span class="spacer"></span>
+      <label class="search" title="Search (⌘F)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input placeholder="Search downloads" aria-label="Search downloads"><kbd>⌘F</kbd></label>
+      <div class="netbtn"><span class="stack"><i style="background:var(--muted);margin-left:0"></i><i style="background:var(--muted)"></i></span>2 networks</div>
+      <div class="round" title="Telegram"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21 4 3 11l6 2 2 7 3-4 5 4z"/></svg></div>
+      <button class="newdl"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>New download</button>
+    </div>
+
+    <div class="emptystate">
+      <div class="et">No downloads yet</div>
+      <div class="es">Paste a link anywhere, or press ⌘V</div>
+      <button class="cta add">New download</button>
+    </div>
+
+    <div class="list only-detailed">
+      <div class="group"><span class="box"></span>Downloading<sup>2</sup><span class="act">Pause all</span></div>
+      <div class="item yt selected" data-sel="yt">
+        <span class="box"></span>
+        <div style="min-width:0">
+          <div class="name">Big Buck Bunny 4K.mkv</div>
+          <div class="meta"><span class="kind">YouTube</span> · 1.9 of 3.1 GB · 25 s left</div>
+          <div class="bar"><i style="width:61%"></i></div>
+        </div>
+        <div class="end"><div class="pct">61<small>%</small></div><div class="rate" id="ytRate">48.2 MB/s</div></div>
+      </div>
+      <div class="item tor" data-sel="tor">
+        <span class="box"></span>
+        <div style="min-width:0">
+          <div class="name">ubuntu-26.04-desktop-amd64.iso</div>
+          <div class="meta"><span class="kind">Torrent</span> · 3.4 of 6.2 GB · 42 peers · 1 min 40 s left</div>
+          <div class="bar"><i style="width:55%"></i></div>
+        </div>
+        <div class="end"><div class="pct">55<small>%</small></div><div class="rate">29.0 MB/s</div></div>
+      </div>
+
+      <div class="group"><span class="box"></span>Paused<sup>1</sup><span class="act">Resume all</span></div>
+      <div class="item web" data-sel="web">
+        <span class="box"></span>
+        <div style="min-width:0">
+          <div class="name">dataset-2026.zip</div>
+          <div class="meta"><span class="kind">Direct link</span> · <span class="warn">Link expired</span> · 812 MB of 2.4 GB</div>
+        </div>
+        <div class="end"><span class="chip">Fix link</span></div>
+      </div>
+
+      <div class="group"><span class="box"></span>Queued<sup>1</sup><span class="act">Starts 1:00 am</span></div>
+      <div class="item web">
+        <span class="box"></span>
+        <div style="min-width:0">
+          <div class="name">Blender-5.1-macos-arm64.dmg</div>
+          <div class="meta"><span class="kind">Direct link</span> · 432 MB · Scheduled</div>
+        </div>
+        <div class="end"><span class="pct" style="color:var(--faint)">0<small>%</small></span></div>
+      </div>
+
+      <div class="group"><span class="box"></span>Finished<sup>1</sup><span class="act hold" title="Hold to clear">Clear finished list</span></div>
+      <div class="item yt">
+        <span class="box"></span>
+        <div style="min-width:0">
+          <div class="name">Me at the zoo.mkv</div>
+          <div class="meta"><span class="kind">YouTube</span> · 521.9 KB · English, German subtitles · 19 min ago</div>
+        </div>
+        <div class="end"><span class="chip">Show</span></div>
+      </div>
+    </div>
+
+    <div class="statusbar only-detailed">
+      <span class="item-s mono quiet">887.3 GB free</span>
+      <span class="item-s quiet" title="Data allowance">12.6 / 50 GB today</span>
+      <span class="item-s quiet" title="Schedule"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>1–7 am</span>
+      <span class="spacer"></span>
+      <span class="item-s">Slow mode <span class="switch"></span></span>
+      <div class="seg mono"><span class="on">MB/s</span><span>Mbps</span></div>
+      <div class="round" title="Speed & data limits"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 18a8 8 0 1 1 16 0"/><path d="m12 18 4-6"/></svg></div>
+      <div class="round" title="Settings"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></div>
+    </div>
+  </section>
+
+  <div class="scrim" id="scrim">
+    <div class="sheet" role="dialog" aria-label="New download">
+      <h3>New download</h3>
+      <div class="link"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg><span>https://youtu.be/aqz-KE-bpKQ</span></div>
+      <div class="found">
+        <div class="skel"><i class="st"></i><i class="sl"></i><i class="sl short"></i></div>
+        <div class="thumb"></div>
+        <div style="min-width:0">
+          <div class="t">Big Buck Bunny 60fps 4K</div>
+          <div class="m"><span class="kind yt">YouTube</span> · 10:35 · Blender</div>
+        </div>
+      </div>
+      <div class="field"><label>Quality</label>
+        <div class="seg q"><span class="on">Best · 2160p</span><span>1080p</span><span>720p</span><span>Audio</span></div>
+      </div>
+      <div class="field"><label>Subtitles</label>
+        <div class="val"><span>All 3 languages, built in · English first</span><span class="switch on"></span></div>
+      </div>
+      <div class="field"><label>Networks</label>
+        <div class="val"><span><span class="kind" style="--c:var(--n1)">Home Wi-Fi</span>&nbsp;&nbsp;<span class="kind" style="--c:var(--n2)">iPhone USB</span></span></div>
+      </div>
+      <div class="field"><label>Save to</label>
+        <div class="val"><span>~/Downloads</span><span style="color:var(--muted)">Change</span></div>
+      </div>
+      <div class="btns"><button class="close">Cancel</button><button class="go"><span>Download · about 3.1 GB</span></button></div>
+    </div>
+  </div>
+</div>
+<p class="note">Preview only, with sample data. Nothing in the app has changed.</p>
+
+<script>
+  const win = document.getElementById('win')
+  const NS = 'http://www.w3.org/2000/svg'
+
+  // Speed chart: a calm curve in the download's colour, with a soft fade underneath
+  const CH = 84
+  // The vertical scale follows the recent range (eased, never tighter than 14 MB/s) so gentle hills show
+  let lo = 30, hi = 52
+  const CY = (v) => 10 + (1 - (v - lo) / (hi - lo)) * (CH - 22)
+  let pts = [30, 34, 39, 42, 41, 44, 46, 45, 47, 48, 46, 47, 48, 48]
+  const chart = document.getElementById('chart')
+  chart.innerHTML =
+    '<defs><linearGradient id="cFade" x1="0" y1="0" x2="0" y2="1">' +
+    '<stop offset="0" style="stop-color:var(--g1);stop-opacity:.38"/><stop offset=".75" style="stop-color:var(--g1);stop-opacity:.08"/><stop offset="1" style="stop-color:var(--g1);stop-opacity:0"/>' +
+    '</linearGradient></defs>' +
+        '<path id="cFill" fill="url(#cFade)"/>' +
+    '<path id="cLine" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" style="stroke:var(--g1);transition:stroke 1.6s"/>' +
+    '<circle id="cHalo" r="7" style="fill:var(--g1)" opacity=".18"/>' +
+    '<circle id="cDot" r="3" fill="#fff" stroke-width="2" style="stroke:var(--g1)"/>'
+  // The dot is the head of the line: it carries the live speed (eased, so it moves smoothly) and
+  // the line grows out from behind it. Once a second the head leaves a point behind, exactly where
+  // it was, so nothing ever jumps.
+  const STEP = 1000, HEAD_X = 316
+  let lastSample = performance.now(), head = pts[pts.length - 1]
+  function curve(p) {
+    let d = `M ${p[0][0]} ${p[0][1]}`
+    for (let i = 0; i < p.length - 1; i++) {
+      const a = p[i - 1] || p[i], b = p[i], c = p[i + 1], e = p[i + 2] || c
+      d += ` C ${b[0] + (c[0] - a[0]) / 6} ${b[1] + (c[1] - a[1]) / 6}, ${c[0] - (e[0] - b[0]) / 6} ${c[1] - (e[1] - b[1]) / 6}, ${c[0]} ${c[1]}`
+    }
+    return d
+  }
+  let lastFrame = performance.now()
+  function drawChart(now) {
+    const dt = Math.min(100, now - lastFrame); lastFrame = now
+    head += (Math.min(56, speed) - head) * (1 - Math.exp(-dt / 900)) // ~1 s of easing
+    if (now - lastSample >= STEP) {
+      pts = pts.slice(1).concat(head)
+      lastSample += STEP
+      if (now - lastSample > STEP) lastSample = now
+    }
+    const all = pts.concat(head)
+    const mn = Math.min(...all), mx = Math.max(...all), mid = (mn + mx) / 2, half = Math.max(7, (mx - mn) / 2 + 3)
+    lo += (mid - half * 1.25 - lo) * 0.02; hi += (mid + half - hi) * 0.02
+    const frac = Math.min(1, (now - lastSample) / STEP)
+    const gap = HEAD_X / (pts.length - 1.5)
+    const n = pts.length
+    const p = pts.map((v, i) => [HEAD_X - (n - i - 1 + frac) * gap, CY(v)])
+    // skip a history point that sits right on top of the head, so the curve never kinks
+    if (frac < 0.15) p.pop()
+    p.push([HEAD_X, CY(head)])
+    const d = curve(p)
+    cLine.setAttribute('d', d)
+    cFill.setAttribute('d', `${d} L ${HEAD_X} ${CH} L ${p[0][0]} ${CH} Z`)
+    cDot.setAttribute('cx', HEAD_X); cDot.setAttribute('cy', CY(head))
+    cHalo.setAttribute('cx', HEAD_X); cHalo.setAttribute('cy', CY(head))
+    requestAnimationFrame(drawChart)
+  }
+  requestAnimationFrame(drawChart)
+
+  // A made-up connection: speed wanders between ~36 and ~53 MB/s, with the odd dip
+  let speed = 48.2, target = 48.2
+  setInterval(() => {
+    if (typeof isStill === 'function' && isStill()) { target = 0; return }
+    target = Math.min(53, Math.max(36, target + (Math.random() - 0.5) * 9))
+    if (Math.random() < 0.08) target = 30 + Math.random() * 6
+  }, 900)
+  setInterval(() => {
+  }, 1000)
+
+  // EQ light: 22 bands, each with its own wobble; overall height follows the speed
+  const eq = document.getElementById('eq')
+  const ctx = eq.getContext('2d')
+  const BANDS = 22
+  const level = new Array(BANDS).fill(0.5)
+  const phase = Array.from({ length: BANDS }, () => Math.random() * 6.28)
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+  function frame(t) {
+    speed += (target - speed) * 0.04
+    // Speed readout follows smoothly, ten times a second
+    if (t - (frame.lastText || 0) > 100) {
+      frame.lastText = t
+      const txt = speed.toFixed(1)
+      document.querySelectorAll('.speedNum').forEach((n) => { if (n.textContent !== txt) n.textContent = txt })
+    }
+    const w = (eq.width = eq.clientWidth), h = (eq.height = eq.clientHeight)
+    const base = speed / 55 // 0..1, how hard the connection is working
+    for (let i = 0; i < BANDS; i++) {
+      const wobble = still ? 0 : Math.sin(t / (380 + i * 37) + phase[i]) * 0.5 + Math.sin(t / 170 + phase[i] * 2) * 0.25
+      const want = 0.32 + base * 0.38 + wobble * 0.18 * base
+      level[i] += (want - level[i]) * 0.08
+    }
+    const light = win.classList.contains('blueprint') ? '255,255,255' : '255,255,255'
+    const g = ctx.createLinearGradient(0, 0, 0, h)
+    g.addColorStop(0, `rgba(${light},0)`)
+    g.addColorStop(0.35, `rgba(${light},0.5)`)
+    g.addColorStop(1, `rgba(${light},0.15)`)
+    ctx.fillStyle = g
+    ctx.beginPath()
+    ctx.moveTo(0, h)
+    const step = w / (BANDS - 1)
+    let px = 0, py = h - level[0] * h
+    ctx.lineTo(px, py)
+    for (let i = 1; i < BANDS; i++) {
+      const x = i * step, y = h - level[i] * h
+      ctx.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2)
+      px = x; py = y
+    }
+    ctx.lineTo(w, py); ctx.lineTo(w, h); ctx.closePath(); ctx.fill()
+    requestAnimationFrame(frame)
+  }
+  requestAnimationFrame(frame)
+
+  loud.addEventListener('click', () => {
+    loud.classList.toggle('on', win.classList.toggle('loud'))
+  })
+
+  // Chunk map: tiles that fill as they download
+  const chunks = document.getElementById('chunks')
+  const cells = []
+  function paint(c) {
+    c.el.className = c.state
+    c.fill.style.width = (c.state === 'done' ? 100 : c.state === 'dl' ? c.pct : 0) + '%'
+  }
+  function reset(c, state, pct) {
+    c.fill.style.transition = 'none'; c.state = state; c.pct = pct; paint(c); c.fill.offsetWidth; c.fill.style.transition = ''
+  }
+  const TOTAL = 360 // more chunks than fit, so the map has to follow along
+  for (let k = 0; k < TOTAL; k++) {
+    const el = document.createElement('i'), fill = document.createElement('b')
+    el.appendChild(fill); chunks.appendChild(el)
+    const c = { el, fill, state: k < 96 ? 'done' : k < 103 ? 'dl' : '', pct: Math.random() * 80 }
+    paint(c); cells.push(c)
+  }
+  // Keep it moving: downloading tiles fill up; a full one is done and the next waiting one starts
+  setInterval(() => {
+    for (const c of cells) {
+      if (c.state !== 'dl') continue
+      c.pct = Math.min(100, c.pct + 6 + Math.random() * 14)
+      if (c.pct >= 100) {
+        c.state = 'done'
+        const next = cells.find((x) => x.state === '')
+        if (next) { next.state = 'dl'; next.pct = 0; paint(next) }
+      }
+      paint(c)
+    }
+    if (!cells.some((c) => c.state === 'dl')) cells.forEach((c, k) => reset(c, k < 20 ? 'done' : k < 27 ? 'dl' : '', 0))
+    follow()
+  }, 600)
+
+  // Slide the map so the earliest chunk still downloading sits in the middle row
+  const chunkwin = document.getElementById('chunkwin')
+  window.addEventListener('resize', () => follow())
+  function follow() {
+    const first = cells.find((c) => c.state === 'dl') || cells.find((c) => c.state === '')
+    if (!first || !chunkwin.clientHeight) return
+    // Show exactly four whole rows, and move up a full row at a time so the work stays in the second row
+    // measured exactly (tiles are fractional pixels wide), so the fourth row is never cut off
+    const tile = cells[0].el.getBoundingClientRect().height
+    const stride = cells[22] ? cells[22].el.getBoundingClientRect().top - cells[0].el.getBoundingClientRect().top : tile + 3
+    chunkwin.style.height = Math.ceil(3 * stride + tile) + 1 + 'px'
+    const rows = Math.ceil(chunks.scrollHeight / stride)
+    const row = Math.round(first.el.offsetTop / stride)
+    const top = Math.max(0, Math.min(rows - 4, row - 1))
+    chunks.style.transform = `translateY(${-Math.round(top * stride)}px)`
+  }
+  follow()
+  document.querySelectorAll('.view span').forEach((v) => v.addEventListener('click', () => setTimeout(follow, 0)))
+
+  // Blueprint guides: rulers, angles and an arc on the 16px grid
+  const svg = document.getElementById('guides')
+  const W = 1100, H = 720, S = 16
+  svg.setAttribute('width', W); svg.setAttribute('height', H)
+  function el(tag, attrs, text) {
+    const e = document.createElementNS(NS, tag)
+    for (const k in attrs) e.setAttribute(k, attrs[k])
+    if (text != null) e.textContent = text
+    svg.appendChild(e)
+  }
+  function drawGuides(theme) {
+    svg.innerHTML = ''
+    if (theme === 'plexo') return
+    const c = 'var(--mark)'
+    if (theme === 'orange') {
+      el('line', { x1: 160, y1: H, x2: 860, y2: 0, stroke: c, 'stroke-width': 0.8, opacity: 0.5 })
+      el('line', { x1: 0, y1: 540, x2: 340, y2: 0, stroke: c, 'stroke-width': 0.6, opacity: 0.28 })
+      return
+    }
+    for (let y = H, n = 0; y >= 48; y -= S, n++) {
+      const major = n % 5 === 0
+      el('line', { x1: 0, y1: y, x2: major ? 9 : 5, y2: y, stroke: c, opacity: 0.7 })
+      if (major && n > 0) el('text', { x: 12, y: y + 3, fill: c, 'font-size': 8.5, opacity: 0.8 }, n)
+    }
+    for (let x = 0, n = 0; x <= 372; x += S, n++) {
+      const major = n % 5 === 0
+      el('line', { x1: x, y1: H, x2: x, y2: H - (major ? 9 : 5), stroke: c, opacity: 0.7 })
+      if (major && n > 0) el('text', { x: x - 4, y: H - 12, fill: c, 'font-size': 8.5, opacity: 0.8 }, n)
+    }
+    const ox = 16, oy = H - 16
+    for (const a of [15, 30, 45, 60]) {
+      const r = (a * Math.PI) / 180
+      el('line', { x1: ox, y1: oy, x2: ox + Math.cos(r) * 640, y2: oy - Math.sin(r) * 640, stroke: c, 'stroke-width': 0.8, 'stroke-dasharray': '3 4', opacity: 0.4 })
+      el('text', { x: ox + Math.cos(r) * 96 - 6, y: oy - Math.sin(r) * 96 + 3, fill: c, 'font-size': 8.5, opacity: 0.85 }, a + '°')
+    }
+    const R = 330
+    el('path', { d: `M ${ox + R} ${oy} A ${R} ${R} 0 0 0 ${ox} ${oy - R}`, fill: 'none', stroke: c, 'stroke-width': 0.8, opacity: 0.3 })
+  }
+
+  document.querySelectorAll('.themes button').forEach((b) => b.addEventListener('click', () => {
+    document.querySelectorAll('.themes button').forEach((x) => x.classList.toggle('on', x.dataset.t === b.dataset.t))
+    win.dataset.theme = b.dataset.t
+    win.classList.toggle('blueprint', b.dataset.t !== 'plexo')
+    drawGuides(b.dataset.t)
+  }))
+
+  document.querySelectorAll('.view span').forEach((v) => v.addEventListener('click', () => {
+    document.querySelectorAll('.view span').forEach((x) => x.classList.toggle('on', x === v))
+    win.classList.toggle('simple', v.dataset.v === 'simple')
+  }))
+
+
+  // Mac appearance (Plexo theme only)
+  // Light or dark follows the device (macOS, Windows or Linux); the preview can force one to compare
+  const device = matchMedia('(prefers-color-scheme: dark)')
+  let mode = 'auto'
+  function applyAppearance() {
+    const dark = mode === 'auto' ? device.matches : mode === '1'
+    if (dark) win.dataset.dark = '1'; else delete win.dataset.dark
+  }
+  device.addEventListener('change', applyAppearance)
+  document.querySelectorAll('.demo [data-dark]').forEach((b) => b.addEventListener('click', () => {
+    document.querySelectorAll('.demo [data-dark]').forEach((x) => x.classList.toggle('on', x === b))
+    mode = b.dataset.dark
+    applyAppearance()
+  }))
+  applyAppearance()
+
+  // New download window
+  const scrim = document.getElementById('scrim')
+  document.querySelectorAll('.add, .newdl').forEach((b) => b.addEventListener('click', () => scrim.classList.add('open')))
+  scrim.addEventListener('click', (e) => { if (e.target === scrim || e.target.classList.contains('close')) scrim.classList.remove('open') })
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') scrim.classList.remove('open') })
+  document.querySelectorAll('.seg.q span, .seg.mono span').forEach((x) => x.addEventListener('click', () => {
+    x.parentElement.querySelectorAll('span').forEach((y) => y.classList.toggle('on', y === x))
+  }))
+  document.querySelectorAll('.switch').forEach((x) => x.addEventListener('click', () => x.classList.toggle('on')))
+
+  // Simple tabs filter the list
+  document.querySelectorAll('.ftabs span').forEach((t, i) => t.addEventListener('click', () => {
+    document.querySelectorAll('.ftabs span').forEach((y) => y.classList.toggle('on', y === t))
+    const want = ['', 'active', 'done'][i]
+    document.querySelectorAll('.sitem').forEach((row) => row.classList.toggle('hidden', !!want && row.dataset.state !== want))
+  }))
+
+
+  // Simple: each network's icon, changeable and remembered
+  const ICONS = {
+    wifi: '<path d="M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0"/><circle cx="12" cy="19" r="0.8" fill="currentColor"/>',
+    phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+    ethernet: '<rect x="5" y="4" width="14" height="11" rx="2"/><path d="M9 15v3h6v-3M12 18v3M8.5 8v3M11 8v3M13.5 8v3M16 8v3"/>',
+    router: '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 16.5h.01M11 16.5h.01M8 9a6 6 0 0 1 8 0M5.5 6.5a10 10 0 0 1 13 0"/>',
+    laptop: '<rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 19h18"/>',
+    satellite: '<path d="M4 20a16 16 0 0 1 16-16"/><path d="M8 20a12 12 0 0 1 12-12"/><circle cx="6" cy="18" r="1.5"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+    bolt: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>'
+  }
+  const DEFAULT_ICON = { 'home-wifi': 'wifi', 'iphone-usb': 'phone' }
+  const svgIcon = (k) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg>`
+  const savedIcon = (net) => { try { return localStorage.getItem('icon:' + net) } catch { return null } }
+  const iconFor = (net) => (ICONS[savedIcon(net)] ? savedIcon(net) : DEFAULT_ICON[net] || 'globe')
+  document.querySelectorAll('button.nicon').forEach((b) => (b.innerHTML = svgIcon(iconFor(b.dataset.net))))
+
+  const picker = document.getElementById('picker')
+  let pickingFor = null
+  document.querySelectorAll('button.nicon').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation()
+    pickingFor = b
+    const current = iconFor(b.dataset.net)
+    picker.innerHTML = Object.keys(ICONS).map((k) => `<button data-icon="${k}" title="${k}" class="${k === current ? 'on' : ''}">${svgIcon(k)}</button>`).join('')
+    const hero = b.closest('.hero').getBoundingClientRect(), r = b.getBoundingClientRect()
+    picker.style.left = Math.min(hero.width - 172, Math.max(8, r.left - hero.left - 70)) + 'px'
+    picker.style.top = r.bottom - hero.top + 6 + 'px'
+    picker.classList.add('open')
+  }))
+  picker.addEventListener('click', (e) => {
+    const choice = e.target.closest('[data-icon]')
+    if (!choice || !pickingFor) return
+    try { localStorage.setItem('icon:' + pickingFor.dataset.net, choice.dataset.icon) } catch {}
+    pickingFor.innerHTML = svgIcon(choice.dataset.icon)
+    picker.classList.remove('open')
+  })
+  document.addEventListener('click', (e) => { if (!picker.contains(e.target)) picker.classList.remove('open') })
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') picker.classList.remove('open') })
+
+
+  // Live progress: each active download gets its share of the speed
+  const fmtLeft = (sec) => (sec < 60 ? `${sec} s left` : `${Math.floor(sec / 60)} min ${sec % 60} s left`)
+  let selectedKind = 'yt' // the download shown in Detailed's left panel
+  const live = {
+    yt: { done: 1.9, total: 3.1, share: 0.62, meta: (z, l) => `<span class="kind">YouTube</span> · ${z} · ${l}` },
+    tor: { done: 3.4, total: 6.2, share: 0.38, meta: (z, l) => `<span class="kind">Torrent</span> · ${z} · 42 peers · ${l}` }
+  }
+  live.yt.rows = [document.querySelector('.sitem.yt[data-state="active"]'), document.querySelector('.item[data-sel="yt"]')]
+  live.tor.rows = [document.querySelector('.sitem.tor'), document.querySelector('.item[data-sel="tor"]')]
+  function setWidth(el, pct, instant) {
+    if (instant) { el.style.transition = 'none'; el.style.width = pct + '%'; el.offsetWidth; el.style.transition = '' }
+    else el.style.width = pct + '%'
+  }
+  const netShare = [0.65, 0.35]
+  setInterval(() => {
+    document.querySelectorAll('.nsp').forEach((n) => (n.textContent = (speed * netShare[n.dataset.i]).toFixed(1) + ' MB/s'))
+    if (isStill()) return
+    for (const [kind, d] of Object.entries(live)) {
+      const rate = (speed * d.share) / 1024 // GB per second
+      d.done += rate
+      let restart = false
+      if (d.done >= d.total) { d.done = d.total * 0.15; restart = true } // the preview loops
+      const pct = Math.floor((d.done / d.total) * 100)
+      const size = `${d.done.toFixed(1)} of ${d.total} GB`
+      const left = fmtLeft(Math.max(1, Math.round((d.total - d.done) / rate)))
+      const [simple, detailed] = d.rows
+      simple.querySelector('.big').innerHTML = pct + '<small>%</small>'
+      setWidth(simple.querySelector('.sbar i'), pct, restart)
+      const foot = simple.querySelectorAll('.foot span'); foot[0].textContent = size; foot[1].textContent = left
+      detailed.querySelector('.pct').innerHTML = pct + '<small>%</small>'
+      setWidth(detailed.querySelector('.bar i'), pct, restart)
+      detailed.querySelector('.rate').textContent = (speed * d.share).toFixed(1) + ' MB/s'
+      detailed.querySelector('.meta').innerHTML = d.meta(size, left)
+      if (selectedKind === kind) { dPct.textContent = pct + '%'; dSize.textContent = size; dLeft.textContent = left }
+    }
+  }, 1000)
+
+
+  // ---------- Situations ----------
+  const sStatus = document.getElementById('sStatus'), pauseLabel = document.getElementById('pauseLabel')
+  const saved = { file: dFile.textContent, status: dStatus.textContent }
+  const sitText = {
+    '': ['Downloading 2 files', 'Pause all'],
+    paused: ['Paused · 2 files', 'Resume all'],
+    error: ['1 download needs a new link', 'Resume all'],
+    empty: ['Nothing downloading', 'Pause all']
+  }
+  function setSituation(sit) {
+    win.dataset.sit = sit
+    sStatus.textContent = sitText[sit][0]; pauseLabel.textContent = sitText[sit][1]
+    if (sit === 'empty') { dFile.textContent = 'Nothing downloading'; dStatus.textContent = 'Paste a link to start' }
+    else { dFile.textContent = saved.file; dStatus.textContent = saved.status }
+    document.querySelectorAll('.demo [data-sit]').forEach((b) => b.classList.toggle('on', b.dataset.sit === sit))
+  }
+  win.dataset.sit = ''
+  document.querySelectorAll('.demo [data-sit]').forEach((b) => b.addEventListener('click', () => setSituation(b.dataset.sit)))
+  // The Pause all button in Simple really pauses
+  document.querySelector('.actions.only-simple .round').addEventListener('click', () => setSituation(win.dataset.sit === 'paused' ? '' : 'paused'))
+  const isStill = () => ['paused', 'error', 'empty'].includes(win.dataset.sit)
+
+  // ---------- Finishing moment ----------
+  function fold(el, then) {
+    el.style.height = el.offsetHeight + 'px'; el.classList.add('fold'); el.offsetWidth
+    Object.assign(el.style, { height: '0px', opacity: '0', marginTop: '0px', marginBottom: '0px', paddingTop: '0px', paddingBottom: '0px', borderWidth: '0px' })
+    setTimeout(then, 480)
+  }
+  function bumpCount(sup, by) { sup.textContent = String(Number(sup.textContent) + by) }
+  document.getElementById('finishOne').addEventListener('click', () => {
+    const d = live.tor
+    if (!d) return
+    delete live.tor
+    const [simple, detailed] = d.rows
+    // Let the bar reach the end first, then fold the row away
+    setWidth(simple.querySelector('.sbar i'), 100); setWidth(detailed.querySelector('.bar i'), 100)
+    simple.querySelector('.big').innerHTML = '100<small>%</small>'; detailed.querySelector('.pct').innerHTML = '100<small>%</small>'
+    setTimeout(() => {
+      fold(simple, () => {
+        const firstDone = document.querySelector('.sitem.done')
+        const done = firstDone.cloneNode(true)
+        done.classList.replace('yt', 'tor')
+        done.querySelector('.name').textContent = 'ubuntu-26.04-desktop-amd64.iso'
+        done.querySelector('.meta').innerHTML = '<span class="kind">Torrent</span> · 6.2 GB · just now'
+        simple.remove(); firstDone.before(done); done.classList.add('arrive')
+        const tabs = document.querySelectorAll('.ftabs sup'); bumpCount(tabs[1], -1); bumpCount(tabs[2], 1)
+      })
+      fold(detailed, () => {
+        const done = [...document.querySelectorAll('.list .item')].at(-1).cloneNode(true)
+        done.classList.replace('yt', 'tor')
+        done.querySelector('.name').textContent = 'ubuntu-26.04-desktop-amd64.iso'
+        done.querySelector('.meta').innerHTML = '<span class="kind">Torrent</span> · 6.2 GB · just now'
+        const groups = document.querySelectorAll('.list .group')
+        detailed.remove(); groups[3].after(done); done.classList.add('arrive')
+        bumpCount(groups[0].querySelector('sup'), -1); bumpCount(groups[3].querySelector('sup'), 1)
+      })
+      sStatus.textContent = sitText[''][0] = 'Downloading 1 file'
+      if (selectedKind === 'tor') select('yt')
+    }, 1100)
+  })
+
+
+  // ================= Micro-animations =================
+  // Toggle squash
+  document.querySelectorAll('.switch').forEach((x) => x.addEventListener('click', () => {
+    x.classList.remove('moving'); x.offsetWidth; x.classList.add('moving')
+    setTimeout(() => x.classList.remove('moving'), 450)
+  }))
+
+  // Tap pill glide
+  function placePill(seg, instant) {
+    const pill = seg.querySelector('.pill'), on = seg.querySelector('span.on')
+    if (!on || !seg.clientWidth) return
+    const left = on.offsetLeft, right = seg.clientWidth - on.offsetLeft - on.offsetWidth
+    const prev = Number(pill.dataset.left ?? left)
+    if (instant) pill.style.transition = 'none'
+    else if (left > prev) pill.style.transition = 'right 0.26s var(--out), left 0.38s var(--out) 0.06s'
+    else pill.style.transition = 'left 0.26s var(--out), right 0.38s var(--out) 0.06s'
+    pill.style.left = left + 'px'; pill.style.right = right + 'px'; pill.dataset.left = left
+  }
+  const glideSegs = [...document.querySelectorAll('.seg:not(.view)')]
+  glideSegs.forEach((seg) => {
+    seg.classList.add('glide')
+    seg.insertAdjacentHTML('afterbegin', '<i class="pill"></i>')
+    seg.addEventListener('click', () => setTimeout(() => placePill(seg), 0))
+    placePill(seg, true)
+  })
+  const replaceAllPills = () => glideSegs.forEach((sg) => placePill(sg, true))
+  document.querySelectorAll('.view span').forEach((v) => v.addEventListener('click', () => setTimeout(replaceAllPills, 0)))
+
+  // Magnetic pause button that is also a little pet. Left alone it is a face with moods; come within
+  // reach and it turns back into a pause button that leans toward the cursor.
+  const FACE = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><g class="f" data-c="6.8 10.6"><rect class="eye l" x="7" y="5" width="3.2" height="14" rx="1.6" ry="1.6" vector-effect="non-scaling-stroke"/><path class="brow l" vector-effect="non-scaling-stroke" d="M5.3 6.6 Q6.8 6.6 8.3 6.6"/><path class="ueye" vector-effect="non-scaling-stroke" d="M4.9 8.8 Q4.9 12.9 6.8 12.9 Q8.7 12.9 8.7 8.8"/></g><g class="f" data-c="17.2 10.6"><rect class="eye r" x="13.8" y="5" width="3.2" height="14" rx="1.6" ry="1.6" vector-effect="non-scaling-stroke"/><path class="brow r" vector-effect="non-scaling-stroke" d="M15.7 6.6 Q17.2 6.6 18.7 6.6"/><path class="ueye" vector-effect="non-scaling-stroke" d="M15.3 8.8 Q15.3 12.9 17.2 12.9 Q19.1 12.9 19.1 8.8"/></g><g class="f" data-c="12 16.1"><path class="mouth" vector-effect="non-scaling-stroke" d="M11.1 15.5 L12 16.8 L12.9 15.5"/><path class="mw" vector-effect="non-scaling-stroke" d="M10.4 15.6 Q10.6 17.1 11.3 16.9 Q12 16.7 12 16 Q12 16.7 12.7 16.9 Q13.4 17.1 13.6 15.6"/><path class="mo" vector-effect="non-scaling-stroke" stroke-linejoin="round" d="M10.5 15.3 L13.5 15.3 Q13.3 17.7 12 17.7 Q10.7 17.7 10.5 15.3 Z"/></g><path class="play" vector-effect="non-scaling-stroke" stroke-linejoin="round" d="M8.5 5.8 L18 12 L8.5 18.2 Z"/><g class="f" data-c="6.8 10.4"><path class="heart l" style="transform-origin:8.6px 10.4px" d="M8.6 12.2 C6.4 10.8 6.6 8.6 7.7 8.6 C8.2 8.6 8.5 8.9 8.6 9.3 C8.7 8.9 9 8.6 9.5 8.6 C10.6 8.6 10.8 10.8 8.6 12.2 Z"/></g><g class="f" data-c="17.2 10.4"><path class="heart r" style="transform-origin:15.4px 10.4px" d="M15.4 12.2 C13.2 10.8 13.4 8.6 14.5 8.6 C15 8.6 15.3 8.9 15.4 9.3 C15.5 8.9 15.8 8.6 16.3 8.6 C17.4 8.6 17.6 10.8 15.4 12.2 Z"/></g></svg>'
+  const pets = [...document.querySelectorAll('.round.main')]
+  const gaze = (b, axis, v) => { const n = parseFloat(v) || 0; b.style.setProperty('--g' + axis, n + 'px'); b.style.setProperty('--l' + axis, n) }
+  let lastMove = performance.now(), errorsInARow = 0
+  // Link problems: sad the first time, angry when it keeps happening
+  document.querySelectorAll('[data-sit]').forEach((x) => x.addEventListener('click', () => {
+    errorsInARow = x.dataset.sit === 'error' ? errorsInARow + 1 : 0
+    pets.forEach((b) => b.feel(x.dataset.sit === 'error' ? (errorsInARow > 1 ? 'angry' : 'worried') : '', 0))
+  }))
+  // The face is painted on a sphere: each feature has a spot on its surface; turning the sphere
+  // (yaw/pitch from the gaze) moves the spot and foreshortens it toward the edge, like trees on a
+  // planet. Drawn flat; only the motion is 3D.
+  function rollFace(b) {
+    const R = 14.5, C = 12, feats = [...b.querySelectorAll('.f')].map((g) => {
+      const [cx, cy] = g.dataset.c.split(' ').map(Number), x = cx - C, y = cy - C
+      return { g, cx, cy, x, y, z: Math.sqrt(R * R - x * x - y * y) }
+    })
+    let yaw = 0, pitch = 0, vy = 0, vp = 0, last = performance.now()
+    const frame = (now) => {
+      const dt = Math.min(0.05, (now - last) / 1000); last = now
+      const awake = b.classList.contains('awake')
+      const ty = awake ? 0 : (parseFloat(b.style.getPropertyValue('--lx')) || 0) * 0.34
+      const tp = awake ? 0 : (parseFloat(b.style.getPropertyValue('--ly')) || 0) * -0.3
+      // a soft spring, so a turn overshoots a touch and settles
+      vy += ((ty - yaw) * 90 - vy * 14) * dt; yaw += vy * dt
+      vp += ((tp - pitch) * 90 - vp * 14) * dt; pitch += vp * dt
+      const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch)
+      for (const f of feats) {
+        // turn around the vertical axis, then tip around the horizontal one
+        const x1 = f.x * cy + f.z * sy, z1 = -f.x * sy + f.z * cy
+        const y2 = f.y * cp - z1 * sp, z2 = f.y * sp + z1 * cp
+        const nx = x1 / R, ny = y2 / R, nz = Math.max(0.001, z2 / R)
+        const th = (Math.atan2(ny, nx) * 180) / Math.PI
+        f.g.setAttribute('transform', `translate(${C + x1} ${C + y2}) rotate(${th}) scale(${nz} 1) rotate(${-th}) translate(${-f.cx} ${-f.cy})`)
+        f.g.style.opacity = Math.min(1, Math.max(0, z2 / R) * 3)
+      }
+      const p = b.classList.contains('pull') && b.pullTo
+      if (p) {
+        // it keeps trying to run while you're near: little lunges against the tether, side to side
+        const t = now / 1000, lunge = 1 + 0.12 * Math.max(0, Math.sin(t * 7)) * p.k, tug = Math.sin(t * 19) * 1.4 * p.k
+        b.style.transform = `translate(${p.ux * p.reach * lunge - p.uy * tug}px, ${p.uy * p.reach * lunge + p.ux * tug}px)`
+      }
+      requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+  }
+  pets.forEach((b) => {
+    b.innerHTML = FACE
+    const svg = b.firstElementChild
+    rollFace(b)
+    let mood = '', moodUntil = 0
+    const blink = () => { b.classList.remove('blink'); b.offsetWidth; b.classList.add('blink'); setTimeout(() => b.classList.remove('blink'), 240) }
+    // the mood it falls back to, from what the downloads are doing
+    const base = () => (win.dataset.sit === 'paused' ? 'sleepy' : win.dataset.sit === 'error' ? (errorsInARow > 1 ? 'angry' : 'worried') : performance.now() - lastMove > 15000 ? 'sleepy' : '')
+    const show = (m, ms) => { mood = m; moodUntil = performance.now() + ms; if (!b.classList.contains('awake')) b.dataset.mood = m }
+    b.feel = show
+    b.addEventListener('pointerdown', () => { b.classList.remove('boop'); b.offsetWidth; b.classList.add('boop'); setTimeout(() => b.classList.remove('boop'), 400) })
+    const settle = () => { if (performance.now() > moodUntil) { mood = base(); if (!b.classList.contains('awake')) b.dataset.mood = mood } }
+    setInterval(settle, 400)
+
+    document.addEventListener('mousemove', (e) => {
+      const wasSleepy = performance.now() - lastMove > 15000
+      lastMove = performance.now()
+      const r = b.getBoundingClientRect()
+      if (!r.width) return
+      const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2), dist = Math.hypot(dx, dy)
+      if (dist < 110 && !(performance.now() < (b.faceUntil || 0))) {
+        // close: a pause button, pulled toward the cursor
+        if (!b.classList.contains('awake')) { b.classList.add('awake'); delete b.dataset.mood }
+        const k = 1 - dist / 110
+        b.classList.add('pull')
+        // Trying to run from the cursor but tied to its spot: it keeps its round shape and only
+        // moves, quickly at first, then against a tether that won't give; when the pull is strong it
+        // tugs a little, side to side
+        // It doesn't want to be paused, so it shies away from the cursor (pointing away from it),
+        // as far as its tether lets it
+        const reach = 16 * (1 - Math.exp(-k * 2.2)), ux = -dx / (dist || 1), uy = -dy / (dist || 1)
+        b.pullTo = { ux, uy, reach, k }
+        b.style.setProperty('--mx', dx * 0.08 * k + 'px'); b.style.setProperty('--my', dy * 0.08 * k + 'px')
+        gaze(b, 'x', '0px'); gaze(b, 'y', '0px')
+      } else {
+        // away: a face that watches the cursor from wherever it is
+        if (b.classList.contains('awake')) { b.classList.remove('awake'); b.dataset.mood = mood; setTimeout(blink, 200) }
+        b.classList.remove('pull'); b.style.transform = ''; b.style.setProperty('--mx', '0px'); b.style.setProperty('--my', '0px')
+        const reach = Math.min(1, dist / 400)
+        // only when it's paying attention; otherwise it's busy with its own thing
+        if (b.watching) { gaze(b, 'x', `${(dx / dist) * 1.4 * reach}px`); gaze(b, 'y', `${(dy / dist) * 1.0 * reach}px`) }
+        if (wasSleepy && !win.dataset.sit) { show('surprised', 700); blink() }
+      }
+    })
+    document.addEventListener('mouseleave', () => {
+      b.classList.remove('awake', 'pull'); b.style.transform = ''; b.style.setProperty('--mx', '0px'); b.style.setProperty('--my', '0px'); b.dataset.mood = mood
+      gaze(b, 'x', '0px'); gaze(b, 'y', '0px')
+    })
+
+    // A life of its own: blinks, and now and then a little gesture
+    const blinkLoop = () => setTimeout(() => { if (mood !== 'sleepy') { blink(); if (Math.random() < 0.25) setTimeout(blink, 300) } blinkLoop() }, 2600 + Math.random() * 3400)
+    blinkLoop()
+    const gestures = [['curious', 1800], ['wink', 900], ['happy', 1300], ['look', 1600], ['look', 1600], ['grumpy', 1100], ['content', 1500], ['owo', 1600], ['skeptical', 1700], ['bliss', 1800]]
+    // Its attention comes and goes: for a while it follows your mouse, then it gets distracted and
+    // amuses itself (looking around, pulling faces), then it notices you again
+    b.watching = true
+    const attention = () => setTimeout(() => {
+      b.watching = !b.watching
+      if (!b.watching && !b.classList.contains('awake')) {
+        gaze(b, 'x', (Math.random() - 0.5) * 2.4); gaze(b, 'y', (Math.random() - 0.5) * 1.6)
+        if (!base()) show(['happy', 'curious', 'wink'][Math.floor(Math.random() * 3)], 1100)
+      } else blink()
+      attention()
+    }, b.watching ? 4000 + Math.random() * 6000 : 3000 + Math.random() * 5000)
+    attention()
+    // while distracted, its eyes wander on their own
+    setInterval(() => {
+      if (b.watching || b.classList.contains('awake') || Math.random() < 0.4) return
+      gaze(b, 'x', (Math.random() - 0.5) * 2.6); gaze(b, 'y', (Math.random() - 0.5) * 1.8)
+    }, 1300)
+    const gestureLoop = () => setTimeout(() => {
+      if (!b.classList.contains('awake') && !base() && performance.now() > moodUntil) {
+        const [g, ms] = gestures[Math.floor(Math.random() * gestures.length)]
+        if (g === 'look') {
+          // glance somewhere else, then back
+          const side = Math.random() < 0.5 ? -1 : 1
+          gaze(b, 'x', `${side * 1.6}px`); gaze(b, 'y', `${(Math.random() - 0.6) * 1.2}px`)
+          setTimeout(() => { gaze(b, 'x', '0px'); gaze(b, 'y', '0px') }, ms)
+        } else show(g, ms)
+      }
+      gestureLoop()
+    }, (b.watching ? 5000 : 2200) + Math.random() * (b.watching ? 5000 : 2500))
+    gestureLoop()
+  })
+  // Pleased when a download finishes or the list is tidied
+  // Demo: try each mood (held for a few seconds, then it goes back to living its own life)
+  document.querySelectorAll('#moods button[data-mood]').forEach((x) => x.addEventListener('click', () => pets.forEach((b) => {
+    const m = x.dataset.mood
+    b.classList.remove('awake'); b.style.transform = ''
+    if (m === 'awake') { b.classList.add('awake'); delete b.dataset.mood; setTimeout(() => { b.classList.remove('awake'); b.dataset.mood = '' }, 3000) }
+    else if (m === 'blink') { b.classList.remove('blink'); b.offsetWidth; b.classList.add('blink'); setTimeout(() => b.classList.remove('blink'), 240) }
+    else if (m === 'look') { gaze(b, 'x', '-1.6px'); setTimeout(() => gaze(b, 'x', '1.6px'), 700); setTimeout(() => gaze(b, 'x', '0px'), 1400) }
+    else b.feel(m, 3500)
+  })))
+  // Callouts: watch each pet's mood and say something small about it
+  const ICON = {
+    drop: '<svg width="9" height="12" viewBox="0 0 9 12"><path d="M4.5 0.8 C3 3.6 1.2 5.6 1.2 7.6 a3.3 3.3 0 0 0 6.6 0 C7.8 5.6 6 3.6 4.5 0.8 Z" fill="currentColor"/></svg>',
+    anger: '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 5 Q5 5 5 2"/><path d="M8 2 Q8 5 11 5"/><path d="M11 8 Q8 8 8 11"/><path d="M5 11 Q5 8 2 8"/></svg>',
+    heart: '<svg width="11" height="10" viewBox="0 0 11 10"><path d="M5.5 9 C1.5 6.4 0.8 3.6 2.2 2 C3.4 0.8 5 1.4 5.5 2.8 C6 1.4 7.6 0.8 8.8 2 C10.2 3.6 9.5 6.4 5.5 9 Z" fill="currentColor"/></svg>'
+  }
+  const say = (b, cls, html, dx = 0) => {
+    if (!b.offsetParent) return
+    const c = document.createElement('span'); c.className = 'callout ' + cls; c.innerHTML = html
+    setTimeout(() => c.remove(), 2500)
+    if (dx) c.style.marginLeft = dx + 'px'
+    b.parentElement.append(c); c.addEventListener('animationend', () => c.remove())
+  }
+  pets.forEach((b) => {
+    const wrap = document.createElement('span'); wrap.className = 'petwrap'; b.before(wrap); wrap.append(b)
+    let shown = ''
+    new MutationObserver(() => {
+      const m = b.classList.contains('awake') ? '' : b.dataset.mood || ''
+      if (m === shown) return
+      shown = m
+      if (m === 'curious') say(b, 'pop', '?')
+      else if (m === 'surprised') say(b, 'pop', '!')
+      else if (m === 'worried') say(b, 'drip', ICON.drop)
+      else if (m === 'angry') say(b, 'pop', ICON.anger)
+      else if (m === 'content') { say(b, 'pop', '✦'); setTimeout(() => say(b, 'pop', '✦', -14), 220) }
+      else if (m === 'owo') say(b, 'pop', '✧')
+      else if (m === 'skeptical') say(b, 'pop', '…')
+      else if (m === 'bliss') { say(b, 'z', '♪'); setTimeout(() => say(b, 'z', '♫', -8), 600) }
+      else if (m === 'love') { say(b, 'z', ICON.heart); setTimeout(() => say(b, 'z', ICON.heart, -10), 450) }
+    }).observe(b, { attributes: true, attributeFilter: ['data-mood', 'class'] })
+    // z z z, one after another, while it sleeps
+    let zi = 0
+    setInterval(() => {
+      if (b.dataset.mood !== 'sleepy' || b.classList.contains('awake') || !b.offsetParent) return
+      const big = zi % 3 === 2
+      say(b, big ? 'z big' : 'z', big ? 'Z' : 'z', (zi++ % 3) * 4)
+    }, 700)
+  })
+  // Mood picker: each chip shows the face it makes (a still copy, not a pet)
+  document.querySelectorAll('#moods .mini-slot').forEach((slot) => {
+    const d = document.createElement('div'); d.className = 'round main mini'; d.innerHTML = FACE
+    const m = slot.dataset.face
+    if (m === 'awake') d.classList.add('awake'); else d.dataset.mood = m
+    slot.append(d)
+  })
+  // Pausing sends it to sleep; resuming wakes it up
+  let lastSit = win.dataset.sit || ''
+  new MutationObserver(() => {
+    const now = win.dataset.sit || ''
+    if (now === lastSit) return
+    const was = lastSit; lastSit = now
+    pets.forEach((b) => {
+      if (now === 'paused') {
+        b.faceUntil = performance.now() + 1800
+        b.classList.remove('awake', 'pull'); b.style.transform = ''
+        b.feel('drowsy', 900)
+        setTimeout(() => { b.classList.remove('blink'); b.offsetWidth; b.classList.add('blink'); setTimeout(() => b.classList.remove('blink'), 240) }, 500)
+        setTimeout(() => b.feel('sleepy', 0), 950)
+      } else if (was === 'paused' && now === '') {
+        b.faceUntil = performance.now() + 2600
+        b.classList.remove('awake', 'pull'); b.style.transform = ''
+        b.feel('yawn', 1100)
+        const blink = () => { b.classList.remove('blink'); b.offsetWidth; b.classList.add('blink'); setTimeout(() => b.classList.remove('blink'), 240) }
+        setTimeout(blink, 1200); setTimeout(blink, 1500)
+        setTimeout(() => b.feel('surprised', 400), 1150)
+        setTimeout(() => b.feel('happy', 1100), 1650)
+      }
+    })
+  }).observe(win, { attributes: true, attributeFilter: ['data-sit'] })
+  const cheer = () => pets.forEach((b) => { b.feel('love', 2000); setTimeout(() => b.feel(Math.random() < 0.5 ? 'shy' : 'bliss', 1600), 2000) })
+  document.getElementById('finishOne')?.addEventListener('click', () => setTimeout(cheer, 300))
+
+  // Origin-aware icon picker
+  document.querySelectorAll('button.nicon').forEach((b) => b.addEventListener('click', () => {
+    const r = b.getBoundingClientRect(), pr = picker.getBoundingClientRect()
+    picker.style.transformOrigin = `${r.left + r.width / 2 - pr.left}px -8px`
+  }))
+
+  // Hold to confirm
+  function holdable(el, ms, onDone) {
+    let timer = null
+    const start = (e) => {
+      if (e.button) return
+      el.style.transition = `--hold ${ms}ms linear`; el.style.setProperty('--hold', 1)
+      timer = setTimeout(() => { timer = null; el.classList.add('held'); onDone(); setTimeout(() => { el.classList.remove('held'); el.style.transition = '--hold 0.5s var(--out)'; el.style.setProperty('--hold', 0) }, 700) }, ms)
+    }
+    const stop = () => {
+      if (!timer) return
+      clearTimeout(timer); timer = null
+      el.style.transition = '--hold 0.45s cubic-bezier(0.3, 0, 0.2, 1)'; el.style.setProperty('--hold', 0)
+    }
+    el.addEventListener('pointerdown', start)
+    ;['pointerup', 'pointerleave', 'pointercancel'].forEach((t) => el.addEventListener(t, stop))
+  }
+  holdable(document.querySelector('.round.hold'), 1100, () => { dStatus.textContent = 'Cancelled (preview only)' ; setTimeout(() => (dStatus.textContent = saved.status), 1600) })
+  holdable(document.querySelector('.act.hold'), 1100, () => {
+    const group = document.querySelector('.act.hold').closest('.group')
+    let n = group.nextElementSibling
+    while (n && n.classList.contains('item')) { const next = n.nextElementSibling, el = n; fold(el, () => el.remove()); n = next }
+    group.querySelector('sup').textContent = '0'
+    setTimeout(cheer, 400)
+  })
+
+  // Search expand (click, or ⌘F / Ctrl+F)
+  const search = document.querySelector('.search'), searchInput = search.querySelector('input')
+  const openSearch = () => { search.classList.add('open'); setTimeout(() => searchInput.focus(), 60) }
+  search.addEventListener('mousedown', () => { if (!search.classList.contains('open')) openSearch() })
+  searchInput.addEventListener('blur', () => { if (!searchInput.value) search.classList.remove('open') })
+  searchInput.addEventListener('keydown', (e) => { if (e.key === 'Escape') { searchInput.value = ''; searchInput.blur() } })
+  addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && !win.classList.contains('simple')) { e.preventDefault(); openSearch() } })
+
+  // Skeleton handoff + pills inside the sheet, each time the sheet opens
+  const found = document.querySelector('.found')
+  new MutationObserver(() => {
+    if (!scrim.classList.contains('open')) return
+    replaceAllPills()
+    found.classList.remove('reveal'); found.classList.add('loading')
+    setTimeout(() => { found.classList.remove('loading'); found.classList.add('reveal') }, 900)
+    setTimeout(() => found.classList.remove('reveal'), 1700)
+  }).observe(scrim, { attributes: true, attributeFilter: ['class'] })
+
+  // Button to progress
+  const go = document.querySelector('.sheet .go')
+  go.addEventListener('click', () => {
+    if (go.classList.contains('busy')) return
+    const label = go.querySelector('span'), text = label.textContent
+    go.style.width = go.offsetWidth + 'px'
+    go.classList.add('busy'); label.textContent = 'Starting…'
+    setTimeout(() => {
+      scrim.classList.remove('open')
+      setTimeout(() => { go.classList.remove('busy'); label.textContent = text; go.style.width = '' }, 250)
+    }, 1400)
+  })
+
+  // Paste a link anywhere (⌘V / Ctrl+V) to start a new download, as in Plexo
+  addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v' && !e.target.closest('input, textarea')) scrim.classList.add('open')
+  })
+
+
+  // The chunk-map caption picks dark or light text from the glow colour right behind it
+  const chunkLabel = document.querySelector('.chunk-label')
+  const heroEl = document.querySelector('.hero')
+  const rgb = (c) => (c.match(/[\d.]+/g) || [0, 0, 0]).slice(0, 3).map(Number)
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t)
+  function glowAt(f) {
+    const cs = getComputedStyle(heroEl), g1 = rgb(cs.getPropertyValue('--g1')), g2 = rgb(cs.getPropertyValue('--g2'))
+    const stops = win.hasAttribute('data-dark')
+      ? [[0, [0, 0, 0]], [0.5, [0, 0, 0]], [0.68, mix([0, 0, 0], g2, 0.14)], [0.88, mix([0, 0, 0], g2, 0.5)], [1, mix([0, 0, 0], g1, 0.62)]]
+      : [[0, [242, 240, 237]], [0.48, [238, 236, 233]], [0.64, mix([238, 236, 233], g1, 0.22)], [0.84, g1], [1, g2]]
+    for (let k = 1; k < stops.length; k++) if (f <= stops[k][0]) {
+      const [f0, c0] = stops[k - 1], [f1, c1] = stops[k]
+      return mix(c0, c1, (f - f0) / (f1 - f0))
+    }
+    return stops[stops.length - 1][1]
+  }
+  const lum = ([r, g, b]) => [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 })
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
+  function fitCaption() {
+    if (!chunkLabel.offsetParent) return
+    const h = heroEl.getBoundingClientRect(), c = chunkLabel.getBoundingClientRect()
+    const bg = glowAt((c.top + c.height / 2 - h.top) / h.height)
+    // Whichever of near-black or white reads better on this colour
+    const L = lum(bg), onDark = (1.05) / (L + 0.05), onLight = (L + 0.05) / 0.05
+    chunkLabel.style.color = onDark > onLight ? 'rgba(255,255,255,.9)' : 'rgba(0,0,0,.68)'
+  }
+  setInterval(fitCaption, 250)
+  fitCaption()
+
+  // Picking a download fills the left panel with it
+  const detail = {
+    yt: ['Big Buck Bunny 4K.mkv', 'youtube.com · 2160p · 3 subtitle languages', '61%', '1.9 of 3.1 GB', '25 s left'],
+    tor: ['ubuntu-26.04-desktop-amd64.iso', 'Torrent · 42 peers · 18 seeds', '55%', '3.4 of 6.2 GB', '1 min 40 s left'],
+    web: ['dataset-2026.zip', 'files.example.com · Paused, link expired', '34%', '812 MB of 2.4 GB', 'Paused']
+  }
+  function select(type) {
+    win.dataset.type = type
+    if (detail[type]) {
+      if (typeof selectedKind !== 'undefined') selectedKind = type
+      const [f, s, p, z, l] = detail[type]
+      dFile.textContent = f; dStatus.textContent = s; dPct.textContent = p; dSize.textContent = z; dLeft.textContent = l
+    }
+    const hero = document.querySelector('.hero')
+    if (type !== 'multi') { hero.style.removeProperty('--g1'); hero.style.removeProperty('--g2') }
+    document.querySelectorAll('.item').forEach((x) => x.classList.toggle('selected', x.dataset.sel === type))
+    document.querySelectorAll('.demo [data-type]').forEach((x) => x.classList.toggle('on', x.dataset.type === type))
+  }
+  document.querySelectorAll('.demo [data-type]').forEach((b) => b.addEventListener('click', () => select(b.dataset.type)))
+
+  // Several downloads at once: the glow walks slowly round the colour wheel (one lap every 40 s)
+  let hue = 10
+  setInterval(() => {
+    if (win.dataset.type !== 'multi' || isStill()) return
+    hue = (hue + 3) % 360
+    const hero = document.querySelector('.hero')
+    hero.style.setProperty('--g1', `hsl(${hue} 72% 54%)`)
+    hero.style.setProperty('--g2', `hsl(${(hue + 18) % 360} 74% 38%)`)
+  }, 330)
+  document.querySelectorAll('.item[data-sel]').forEach((x) => x.addEventListener('click', () => select(x.dataset.sel)))
+</script>
+</body>
+</html>

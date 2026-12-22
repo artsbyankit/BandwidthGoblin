@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en" class="h-full" spellcheck="false">
+  <head>
+    <meta charset="UTF-8" />
+    <title>BandwidthGoblin</title>
+    <!-- https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+    />
+    <style>
+      /* The intro: the cat pops in, then "BandwidthGoblin" rolls up letter by letter (the app's
+         rolling text), and once it has landed the intro steps aside (renderApp.tsx). Plain CSS
+         here so it's the window's very first picture. */
+      #intro {
+        position: fixed;
+        inset: 0;
+        z-index: 1000;
+        display: grid;
+        place-items: center;
+        background: #f6f4f1;
+        color: #17181b;
+        transition:
+          opacity 0.42s cubic-bezier(0.16, 1, 0.3, 1),
+          transform 0.42s cubic-bezier(0.16, 1, 0.3, 1);
+        -webkit-app-region: drag;
+      }
+      @media (prefers-color-scheme: dark) {
+        #intro {
+          background: #111214;
+          color: #f2f2f2;
+        }
+      }
+      #intro .mark {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+      }
+      #intro svg {
+        width: 46px;
+        height: 46px;
+        animation: intro-pop 0.62s cubic-bezier(0.34, 1.5, 0.5, 1) both;
+      }
+      #intro .name {
+        display: flex;
+        /* Room round the letters so nothing is cut, with the clip window fixed in place */
+        padding: 0.25em 0.1em;
+        overflow: hidden;
+        font:
+          500 22px/1 system-ui,
+          -apple-system,
+          sans-serif;
+        letter-spacing: -0.02em;
+      }
+      #intro .name span {
+        display: inline-block;
+        white-space: pre;
+        animation: intro-roll 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+        animation-delay: calc(0.22s + var(--i) * 32ms);
+      }
+      #intro.out {
+        opacity: 0;
+        transform: scale(1.03);
+        pointer-events: none;
+      }
+      @keyframes intro-pop {
+        from {
+          opacity: 0;
+          transform: scale(0.6) translateY(6px);
+        }
+      }
+      @keyframes intro-roll {
+        from {
+          transform: translateY(1.6em);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #intro,
+        #intro svg,
+        #intro .name span {
+          animation: none;
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+
+  <body class="h-full overflow-hidden bg-background text-foreground antialiased select-none">
+    <div id="intro" aria-hidden="true">
+      <div class="mark">
+        <svg viewBox="190 110 367 410">
+          <path
+            fill="currentColor"
+            fill-rule="evenodd"
+            d="M345 217C331 174 315 120 272 117C229 117 193 204 194 300C194 451 259 512 373 516C487 512 551 453 553 300C553 194 515 118 475 118C437 112 403 181 402 217ZM293 342L293 419C293 431 303 441 315 441C327 441 337 431 337 419L337 342C337 330 327 320 315 320C303 320 293 330 293 342ZM409 342L409 419C409 431 419 441 431 441C443 441 453 431 453 419L453 342C453 330 443 320 431 320C419 320 409 330 409 342Z"
+          />
+        </svg>
+        <div class="name">
+          <span style="--i: 0">B</span><span style="--i: 1">a</span><span style="--i: 2">n</span
+          ><span style="--i: 3">d</span><span style="--i: 4">w</span><span style="--i: 5">i</span
+          ><span style="--i: 6">d</span><span style="--i: 7">t</span><span style="--i: 8">h</span
+          ><span style="--i: 9">G</span><span style="--i: 10">o</span><span style="--i: 11">b</span
+          ><span style="--i: 12">l</span><span style="--i: 13">i</span
+          ><span style="--i: 14">n</span>
+        </div>
+      </div>
+    </div>
+    <div id="root" class="h-full"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

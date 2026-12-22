@@ -1,0 +1,1072 @@
+@import 'tailwindcss';
+
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('./fonts/Manrope-Variable.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Roboto Mono';
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url('./fonts/RobotoMono-Variable.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: light dark;
+
+  /* The preview's warm paper for the window, white for cards and dialogs on it */
+  --bg: #f6f4f1;
+  --bg-secondary: #ffffff;
+  --bg-tertiary: #ebe9e5;
+  --input-bg: #ffffff;
+  --track-bg: #e7e4df;
+
+  --text: #111111;
+  --text-secondary: #6b6b6b;
+  --text-tertiary: #6c6c6c;
+
+  --border: rgba(0, 0, 0, 0.09);
+  --border-subtle: rgba(0, 0, 0, 0.06);
+  --border-strong: rgba(0, 0, 0, 0.22);
+  --footer-border: rgba(0, 0, 0, 0.09);
+
+  --icon-muted: #c2c2c6;
+  --icon-muted-strong: #b0b0b2;
+  --scrollbar-thumb: #d0d0d2;
+
+  --checkbox-shadow: rgba(0, 0, 0, 0.15);
+  --checkbox-inset-shadow: rgba(0, 0, 0, 0.04);
+
+  --hero-bg: #f6f4f1;
+  --hero-border: rgba(0, 0, 0, 0.09);
+
+  /* Network + brand palette — light-mode originals, adapted to sit on a white ground. */
+  --color-wifi: #1f8a70;
+  --color-wifi-bg: #e6f6f2;
+  --color-wifi-border: #b8e6dc;
+  --color-wifi-text: #0e6b54;
+  --color-wifi-onsolid: #ffffff;
+
+  --color-usb: #d97706;
+  --color-usb-bg: #fef3c7;
+  --color-usb-border: #fde68a;
+  --color-usb-text: #92400e;
+  --color-usb-onsolid: #ffffff;
+
+  --color-ethernet: #4f64a5;
+  --color-ethernet-bg: #edf0f8;
+  --color-ethernet-border: #cbd3ed;
+  --color-ethernet-text: #374984;
+  --color-ethernet-onsolid: #ffffff;
+
+  --color-neutral: #6b7280;
+  --color-neutral-bg: #f3f4f6;
+  --color-neutral-border: #e5e7eb;
+  --color-neutral-text: #4b5563;
+  --color-neutral-onsolid: #ffffff;
+
+  /* Network colors a user can pick (theme.ts NETWORK_COLOR_SWATCHES): deep enough on white for a
+     white glyph, as the kinds' are. Teal, amber and steel are the kinds' own. */
+  --swatch-teal: #1f8a70;
+  --swatch-teal-onsolid: #ffffff;
+  --swatch-amber: #d97706;
+  --swatch-amber-onsolid: #ffffff;
+  --swatch-steel: #4f64a5;
+  --swatch-steel-onsolid: #ffffff;
+  --swatch-rose: #b5525a;
+  --swatch-rose-onsolid: #ffffff;
+  --swatch-violet: #6c5ac4;
+  --swatch-violet-onsolid: #ffffff;
+  --swatch-lime: #5b8a1e;
+  --swatch-lime-onsolid: #ffffff;
+  --swatch-cyan: #0e7d93;
+  --swatch-cyan-onsolid: #ffffff;
+  --swatch-coral: #c4572a;
+  --swatch-coral-onsolid: #ffffff;
+
+  --color-accent: #111111;
+  --color-accent-onsolid: #ffffff;
+  --color-success: #1f8a70;
+
+  --color-danger: #c2412d;
+  --color-danger-bg: #fef2f2;
+  --color-danger-border: #fecaca;
+
+  /* Throughput chart's total-line color — the merge node's tone from the app icon, not raw
+     text-black, so the outline reads as part of the brand instead of a harsh axis line. */
+  --node-accent: #111111;
+
+  /* Download kinds, each with one colour (see utils/downloadType.ts): YouTube red-orange,
+     torrents yellow-green, direct links blue, everything else violet. */
+  --type-youtube: #e5401f;
+  --type-youtube-2: #b31b16;
+  --type-torrent: #a3c43c;
+  --type-torrent-2: #4f8d2f;
+  --type-direct: #3d7be0;
+  --type-direct-2: #1c48a8;
+  --type-other: #8f6cf0;
+  --type-other-2: #5434b8;
+
+  /* Shared corner radius for shadcn/Base UI components — matches the 8px most hand-styled
+     buttons/cards already use (see theme.ts), so new and existing components read as one system. */
+  --radius: 12px;
+}
+
+/* Maps shadcn/Base UI's expected semantic tokens onto Plexo's existing palette above, instead of
+   introducing a second, parallel color system. Tailwind only generates `bg-primary`-style
+   utilities for names declared here, in `@theme` — so this can freely reuse Plexo's own custom
+   property *values* (e.g. --color-accent) without colliding with their names, since only the
+   left-hand names below become Tailwind tokens. */
+@theme inline {
+  --font-sans:
+    /* The system's own face, as in the design preview: SF Pro on macOS, Segoe on Windows */
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI',
+    system-ui, 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+    'Noto Sans CJK SC', sans-serif;
+  /* Figures read in the system face with even digits (see .font-mono below), as in the
+     preview; real monospace only where glyph widths are measured (--font-code) */
+  --font-mono: var(--font-sans);
+  --font-code: 'SF Mono', ui-monospace, Menlo, Consolas, 'Roboto Mono', monospace;
+
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-card: var(--bg-secondary);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--bg-secondary);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--color-accent);
+  --color-primary-foreground: var(--color-accent-onsolid);
+  --color-secondary: var(--bg-tertiary);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--track-bg);
+  --color-muted-foreground: var(--text-tertiary);
+  --color-destructive: var(--color-danger);
+  --color-border: var(--border);
+  /* Not --input-bg: that's a fill color (white in light mode), invisible as a stroke.
+     border-input needs an actual visible border tone. */
+  --color-input: var(--border-strong);
+  --color-ring: var(--color-accent);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --hero-bg: #000000;
+    --hero-border: rgba(255, 255, 255, 0.12);
+    /* Graphite instrument-panel background — exact hex values from the "Plexo v2" design doc. */
+    --bg: #000000;
+    --bg-secondary: #0a0a0a;
+    --bg-tertiary: #141414;
+    --input-bg: #111111;
+    --track-bg: #1c1c1e;
+
+    --text: #f5f5f5;
+    --text-secondary: #a1a1a6;
+    --text-tertiary: #8e8e93;
+
+    --border: rgba(255, 255, 255, 0.12);
+    --border-subtle: rgba(255, 255, 255, 0.07);
+    --border-strong: rgba(255, 255, 255, 0.24);
+    --footer-border: rgba(255, 255, 255, 0.12);
+
+    --icon-muted: #2c2c2e;
+    --icon-muted-strong: #3a3a3c;
+    --scrollbar-thumb: #2c2c2e;
+
+    --checkbox-shadow: rgba(0, 0, 0, 0.4);
+    --checkbox-inset-shadow: rgba(0, 0, 0, 0.3);
+
+    --color-wifi: #4ea89a;
+    --color-wifi-bg: #22312e;
+    --color-wifi-border: #3a5450;
+    --color-wifi-text: #7fc9bb;
+    --color-wifi-onsolid: #10201d;
+
+    --color-usb: #d8a44c;
+    --color-usb-bg: #33291a;
+    --color-usb-border: #54421f;
+    --color-usb-text: #e8bb6d;
+    --color-usb-onsolid: #221806;
+
+    --color-ethernet: #7e93bd;
+    --color-ethernet-bg: #232a38;
+    --color-ethernet-border: #3a4660;
+    --color-ethernet-text: #a7b8db;
+    --color-ethernet-onsolid: #141a26;
+
+    --color-neutral: #8d9196;
+    --color-neutral-bg: #26292c;
+    --color-neutral-border: #3a3f44;
+    --color-neutral-text: #a9adb2;
+    --color-neutral-onsolid: #16181a;
+
+    --swatch-teal: #4ea89a;
+    --swatch-teal-onsolid: #10201d;
+    --swatch-amber: #d8a44c;
+    --swatch-amber-onsolid: #221806;
+    --swatch-steel: #7e93bd;
+    --swatch-steel-onsolid: #141a26;
+    --swatch-rose: #c97b7b;
+    --swatch-rose-onsolid: #210f0f;
+    --swatch-violet: #9c8fd6;
+    --swatch-violet-onsolid: #17131f;
+    --swatch-lime: #a3c66a;
+    --swatch-lime-onsolid: #161f0d;
+    --swatch-cyan: #6db8c9;
+    --swatch-cyan-onsolid: #0d1a1e;
+    --swatch-coral: #d99168;
+    --swatch-coral-onsolid: #241209;
+
+    --color-accent: #ffffff;
+    --color-accent-onsolid: #000000;
+    --color-success: #4ea89a;
+
+    --color-danger: #e8a091;
+    --color-danger-bg: #1f0f0c;
+    --color-danger-border: #4a2620;
+
+    --node-accent: #ffffff;
+  }
+}
+
+/* Layered, not plain global CSS, so Tailwind utility classes still win over these resets.
+   Tailwind puts its own utilities in a later layer than base styles, and unlayered CSS beats
+   every layer regardless of specificity, so an unlayered button font reset here previously
+   overrode every text and font utility on every button in the app. box-sizing, margin and
+   padding resets, and the default font family, are already handled by Tailwind Preflight, so
+   they are not repeated here. Body, html and root element sizing now live as utility classes
+   in index.html instead. */
+@layer base {
+  input,
+  [contenteditable] {
+    user-select: text;
+  }
+
+  button {
+    font: inherit;
+  }
+
+  /* A desktop app: controls keep the arrow, as native ones do; no pointing hand anywhere. */
+  a,
+  button,
+  [role='button'],
+  [role='menuitem'] {
+    cursor: default;
+  }
+
+  /* No core Tailwind utility for scrollbar pseudo-elements. */
+  ::-webkit-scrollbar {
+    width: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+}
+
+/* Four whole periods of the combine diagram's "6 8" dashes, so each loop ends exactly where the
+   next begins: an offset that isn't a multiple of 14 makes the dashes hitch once a loop. */
+/* The "sit back" treatment: things that matter less are a little soft and faded, and come into
+   focus when reached for. One blur, one fade and one timing everywhere. */
+.quiet {
+  filter: blur(1px);
+  opacity: 0.8;
+  transition:
+    filter 0.35s ease,
+    opacity 0.35s ease;
+}
+.quiet:hover,
+.quiet:focus-within,
+.quiet-group:hover .quiet,
+.quiet-group:focus-within .quiet {
+  filter: none;
+  opacity: 1;
+}
+
+@keyframes plexo-dash {
+  to {
+    stroke-dashoffset: -56;
+  }
+}
+
+/* A network that just joined the download traces its path into the combine node, once, then
+   hands over to its dashes. Drawn on a separate path with pathLength 1, so the dash pattern here
+   doesn't fight the flowing one. Ends invisible: with reduced motion it simply doesn't show. */
+@keyframes plexo-draw-in {
+  from {
+    stroke-dashoffset: 1;
+    opacity: 1;
+  }
+  65% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+    opacity: 0;
+  }
+}
+
+/* The combine node's ring swelling out once as a network joins. Ends invisible, like the above. */
+@keyframes plexo-pulse {
+  from {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+/* "+12 MB/s" beside the total speed coming in. Ends visible, so with reduced motion it is just
+   there; how long it stays is up to the screen, not the animation. */
+@keyframes plexo-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes plexo-glow {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes plexo-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* The card every screen uses (the design preview's): white with a hairline in light,
+   a faint lift over black in dark */
+@utility goblin-card {
+  border-radius: 14px;
+  border: 1px solid rgba(23, 24, 27, 0.07);
+  background: #fff;
+  @media (prefers-color-scheme: dark) {
+    border-color: rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+  }
+}
+
+/* Numbers keep their columns without a monospace face */
+.font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The preview's micro-animations */
+/* Moving between screens: the new one eases in, a download's page from the right and the list
+   back from the left, quick enough never to hold anything up */
+.goblin-screen-in {
+  animation: goblin-screen-in 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.goblin-screen-back {
+  animation: goblin-screen-back 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes goblin-screen-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+@keyframes goblin-screen-back {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+}
+/* A page's main block settles up into place just after the screen arrives */
+.goblin-rise {
+  animation: goblin-rise 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.04s backwards;
+}
+@keyframes goblin-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+}
+/* A card arrives: it comes into focus where it will stay, so nothing around it moves */
+.goblin-num.goblin-num {
+  display: inline-flex;
+  margin: 0;
+  overflow: visible;
+  font-size: inherit;
+  color: inherit;
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+}
+.goblin-num > .goblin-num-slot {
+  position: relative;
+  display: inline-block;
+  margin: 0;
+  overflow: visible;
+  font-size: inherit;
+  color: inherit;
+}
+.goblin-num .goblin-num-in {
+  display: inline-block;
+}
+.goblin-num .goblin-num-out,
+.goblin-num .goblin-num-in {
+  overflow: visible;
+  margin: 0;
+  font-size: inherit;
+  color: inherit;
+}
+/* A changed character: the old one lifts away into a blur, the new one rises in from below */
+.goblin-num-in {
+  display: inline-block;
+  /* Starts once the old character is mostly gone, so the two never sit on top of each other */
+  animation: goblin-num-in 0.4s 0.07s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.goblin-num-out::before {
+  content: attr(data-c);
+}
+.goblin-num-out {
+  position: absolute;
+  inset: 0;
+  animation: goblin-num-out 0.22s cubic-bezier(0.33, 0, 0.2, 1) both;
+  pointer-events: none;
+}
+@keyframes goblin-num-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.45em);
+    filter: blur(3px);
+  }
+}
+@keyframes goblin-num-out {
+  to {
+    opacity: 0;
+    transform: translateY(-0.45em);
+    filter: blur(3px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .goblin-num-in {
+    animation: none;
+  }
+  .goblin-num-out {
+    display: none;
+  }
+}
+/* Something coming into view softens in from a blur */
+.goblin-blur-in {
+  animation: goblin-arrive 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .goblin-blur-in {
+    animation: none;
+  }
+}
+.goblin-menu-item {
+  animation: goblin-menu-item 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes goblin-menu-item {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+    filter: blur(2px);
+  }
+}
+/* A tick pops in where it lands */
+.goblin-check {
+  animation: goblin-check 0.36s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes goblin-check {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .goblin-menu-item,
+  .goblin-check {
+    animation: none;
+  }
+}
+/* New download: the window grows from a point to full size, and the blur behind ramps with it.
+   Base UI marks the first frame (starting-style) and the way out (ending-style). */
+[data-slot='dialog-content'].goblin-pop {
+  animation: none;
+  transition:
+    scale 0.5s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease-out;
+}
+[data-slot='dialog-content'].goblin-pop[data-starting-style] {
+  scale: 0;
+  opacity: 0;
+}
+[data-slot='dialog-content'].goblin-pop[data-ending-style] {
+  scale: 0;
+  opacity: 0;
+  transition:
+    scale 0.28s cubic-bezier(0.55, 0, 0.75, 0.3),
+    opacity 0.2s ease-in 0.08s;
+}
+[data-slot='dialog-overlay'].goblin-pop-backdrop {
+  animation: none;
+  backdrop-filter: blur(6px);
+  transition:
+    backdrop-filter 0.46s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.46s cubic-bezier(0.16, 1, 0.3, 1);
+}
+[data-slot='dialog-overlay'].goblin-pop-backdrop:is([data-starting-style], [data-ending-style]) {
+  backdrop-filter: blur(0);
+  opacity: 0;
+}
+[data-slot='dialog-overlay'].goblin-pop-backdrop[data-ending-style] {
+  transition-duration: 0.3s;
+}
+/* Every window and popup opens and closes the same smooth way: a small grow and a fade, from
+   where it came from for menus (Base UI's --transform-origin). Only scale and opacity move, which
+   the graphics card does on its own, so it stays smooth on a slow or old computer. New download
+   keeps its own bigger grow (.goblin-pop above). Base UI marks the first frame (starting-style)
+   and the way out (ending-style). */
+:is([data-slot='dialog-content'], [data-slot='alert-dialog-content']):not(.goblin-pop) {
+  animation: none;
+  transition:
+    scale 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease-out;
+}
+:is([data-slot='dialog-content'], [data-slot='alert-dialog-content']):not(.goblin-pop):is(
+    [data-starting-style],
+    [data-ending-style]
+  ) {
+  scale: 0.92;
+  opacity: 0;
+}
+:is([data-slot='dialog-content'], [data-slot='alert-dialog-content']):not(
+    .goblin-pop
+  )[data-ending-style] {
+  transition:
+    scale 0.18s cubic-bezier(0.55, 0, 0.75, 0.3),
+    opacity 0.16s ease-in;
+}
+:is([data-slot='dialog-overlay'], [data-slot='alert-dialog-backdrop']):not(.goblin-pop-backdrop) {
+  animation: none;
+  transition: opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+:is([data-slot='dialog-overlay'], [data-slot='alert-dialog-backdrop']):not(.goblin-pop-backdrop):is(
+    [data-starting-style],
+    [data-ending-style]
+  ) {
+  opacity: 0;
+}
+:is(
+  [data-slot='popover-content'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  [data-slot='context-menu-content'],
+  [data-slot='context-menu-sub-content'],
+  [data-slot='tooltip-content']
+) {
+  animation: none;
+  transform-origin: var(--transform-origin, center);
+  transition:
+    scale 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.16s ease-out;
+}
+:is(
+  [data-slot='popover-content'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  [data-slot='context-menu-content'],
+  [data-slot='context-menu-sub-content'],
+  [data-slot='tooltip-content']
+):is([data-starting-style], [data-ending-style]) {
+  scale: 0.94;
+  opacity: 0;
+}
+:is(
+  [data-slot='popover-content'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  [data-slot='context-menu-content'],
+  [data-slot='context-menu-sub-content'],
+  [data-slot='tooltip-content']
+)[data-ending-style] {
+  transition:
+    scale 0.14s ease-in,
+    opacity 0.12s ease-in;
+}
+.goblin-arrive {
+  animation: goblin-arrive 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes goblin-arrive {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+/* A switch's knob stretches ahead of itself as it slides, then eases into place */
+[data-slot='switch'][data-moving] [data-slot='switch-thumb'][data-checked] {
+  transform-origin: left center;
+  animation: goblin-squash 0.42s cubic-bezier(0.65, 0, 0.35, 1);
+}
+[data-slot='switch'][data-moving] [data-slot='switch-thumb'][data-unchecked] {
+  transform-origin: right center;
+  animation: goblin-squash-back 0.42s cubic-bezier(0.65, 0, 0.35, 1);
+}
+@keyframes goblin-squash {
+  45% {
+    scale: 1.33 1;
+  }
+}
+@keyframes goblin-squash-back {
+  45% {
+    scale: 1.33 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .goblin-arrive,
+  .goblin-screen-in,
+  .goblin-screen-back,
+  .goblin-rise,
+  [data-slot='switch-thumb'] {
+    animation: none !important;
+  }
+}
+
+/* Simple <-> Detailed: what both layouts have moves to its new place (utils/sharedMotion.ts) */
+html[data-vt-layout] .vt-shared {
+  view-transition-name: var(--vt);
+}
+
+/* Switching layouts: what only one layout has leaves with a slight shrink and fade, and the new
+   arrives a beat later, sliding up into place. Shared parts move on their own (above). */
+/* The old picture stays fully opaque and the new one fades in over it (normal blending), so
+   what both layouts share, like the panel's gradient, never dims or lets the window show through */
+html[data-vt-layout]::view-transition-old(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html[data-vt-layout]::view-transition-new(root) {
+  animation: goblin-enter 0.42s cubic-bezier(0.16, 1, 0.3, 1) 0.04s both;
+  mix-blend-mode: normal;
+}
+html[data-vt-layout]::view-transition-group(*) {
+  animation-duration: 0.48s;
+  animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+}
+/* Opacity only: moving or scaling the whole window's picture would open a hairline of background
+   at its edges (seen over the panel's gradient). Movement belongs to the shared parts. */
+@keyframes goblin-leave {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes goblin-enter {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Small things: a button gives a little when pressed, a clickable card lifts a touch under the
+   pointer. Layered, so Tailwind utilities (durations, rings) still win over these defaults.
+   Not the pet (its frame loop moves it), switches, the layout radios and tabs (they never move),
+   a hold-to-confirm button while held, or wide rows (.no-press: the text would slide sideways) */
+@layer base {
+  button:not([role='switch']):not(.pet):not(:disabled) {
+    transition-property:
+      color, background-color, border-color, opacity, filter, box-shadow, transform;
+    transition-duration: 0.15s;
+  }
+  button:not([role='switch']):not([role='radio']):not([role='tab']):not(.pet):not(.no-press):not(
+      [data-holding]
+    ):not(:disabled):active {
+    transform: scale(0.96);
+    transition-duration: 0.08s;
+  }
+}
+@layer components {
+  .goblin-card {
+    transition:
+      box-shadow 0.25s ease,
+      background-color 0.2s ease;
+  }
+  .goblin-card-lift:hover {
+    box-shadow: 0 6px 18px -10px rgba(23, 24, 27, 0.18);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-vt-layout]::view-transition-old(root),
+  html[data-vt-layout]::view-transition-new(root),
+  html[data-vt-layout]::view-transition-group(*) {
+    animation: none;
+  }
+  button:active,
+  [role='button']:active {
+    transform: none;
+  }
+}
+
+/* The logo and the Simple / Detailed switch never move or fade when the layout switches */
+html[data-vt-layout] [data-still='brand'][data-vt-still] {
+  view-transition-name: vt-brand;
+}
+html[data-vt-layout] [data-still='switch'][data-vt-still] {
+  view-transition-name: vt-switch;
+}
+html[data-vt-layout]::view-transition-group(vt-brand),
+html[data-vt-layout]::view-transition-group(vt-switch),
+html[data-vt-layout]::view-transition-new(vt-brand),
+html[data-vt-layout]::view-transition-new(vt-switch) {
+  animation: none;
+}
+/* The line under the list's top bar: draws in from the right edge into Detailed, retracts
+   into it on the way to Simple (HeaderLine), live on its own layer */
+.goblin-line-in {
+  animation: goblin-line-in 0.7s cubic-bezier(0.65, 0, 0.35, 1) both;
+}
+@keyframes goblin-line-in {
+  from {
+    transform: scaleX(0);
+  }
+}
+.goblin-line-out {
+  animation: goblin-line-out 0.4s cubic-bezier(0.55, 0, 0.75, 0.3) both;
+}
+@keyframes goblin-line-out {
+  to {
+    transform: scaleX(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .goblin-line-in {
+    animation: none;
+  }
+  .goblin-line-out {
+    animation: none;
+    transform: scaleX(0);
+  }
+}
+html[data-vt-layout]::view-transition-old(vt-header-line) {
+  display: none;
+}
+html[data-vt-layout]::view-transition-group(vt-header-line),
+html[data-vt-layout]::view-transition-new(vt-header-line) {
+  animation: none;
+}
+
+/* The free-space note rolls itself, live: no old snapshot fading out, no move */
+html[data-vt-layout]::view-transition-old(vt-status-note) {
+  display: none;
+}
+/* The list heading: the leaving one fades up and away at its own size and place, and the
+   arriving one rolls itself in, live, never resized */
+html[data-vt-layout]::view-transition-old(vt-list-heading-simple),
+html[data-vt-layout]::view-transition-old(vt-list-heading-detailed) {
+  animation: goblin-heading-leave 0.24s cubic-bezier(0.55, 0, 0.75, 0.3) both;
+}
+@keyframes goblin-heading-leave {
+  to {
+    opacity: 0;
+    transform: translateY(-35%);
+  }
+}
+html[data-vt-layout]::view-transition-group(vt-list-heading-simple),
+html[data-vt-layout]::view-transition-group(vt-list-heading-detailed),
+html[data-vt-layout]::view-transition-new(vt-list-heading-simple),
+html[data-vt-layout]::view-transition-new(vt-list-heading-detailed),
+html[data-vt-layout]::view-transition-group(vt-status-note),
+html[data-vt-layout]::view-transition-new(vt-status-note) {
+  animation: none;
+}
+/* Detailed's search, networks and Telegram shrink into a dot where they stand on the way to
+   Simple, and grow back out of it on the way back, one after another */
+html[data-vt-layout]::view-transition-old(vt-detail-search),
+html[data-vt-layout]::view-transition-old(vt-detail-telegram) {
+  animation: goblin-drip 0.5s cubic-bezier(0.55, 0, 0.45, 1) both;
+}
+html[data-vt-layout]::view-transition-old(vt-detail-networks) {
+  animation: goblin-drip 0.5s cubic-bezier(0.55, 0, 0.45, 1) 0.045s both;
+}
+html[data-vt-layout]::view-transition-old(vt-detail-telegram) {
+  animation-delay: 0.09s;
+}
+html[data-vt-layout]::view-transition-new(vt-detail-search),
+html[data-vt-layout]::view-transition-new(vt-detail-telegram) {
+  animation: goblin-drip 0.55s cubic-bezier(0.55, 0, 0.45, 1) 0.08s both reverse;
+}
+html[data-vt-layout]::view-transition-new(vt-detail-networks) {
+  animation: goblin-drip 0.55s cubic-bezier(0.55, 0, 0.45, 1) 0.125s both reverse;
+}
+html[data-vt-layout]::view-transition-new(vt-detail-telegram) {
+  animation-delay: 0.17s;
+}
+@keyframes goblin-drip {
+  40% {
+    transform: scale(0.6);
+    opacity: 1;
+  }
+  75% {
+    transform: scale(0.26);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(0.05);
+    opacity: 0;
+    filter: blur(1px);
+  }
+}
+/* Simple's tabs roll up and away into a blur, one after another, and roll back in from below */
+html[data-vt-layout]::view-transition-old(vt-simple-tabs),
+html[data-vt-layout]::view-transition-old(vt-simple-tab-0),
+html[data-vt-layout]::view-transition-old(vt-simple-tab-1),
+html[data-vt-layout]::view-transition-old(vt-simple-tab-2) {
+  animation: goblin-tab-out 0.34s cubic-bezier(0.55, 0, 0.75, 0.3) both;
+}
+html[data-vt-layout]::view-transition-old(vt-simple-tab-1) {
+  animation-delay: 0.04s;
+}
+html[data-vt-layout]::view-transition-old(vt-simple-tab-2) {
+  animation-delay: 0.08s;
+}
+html[data-vt-layout]::view-transition-new(vt-simple-tabs),
+html[data-vt-layout]::view-transition-new(vt-simple-tab-0),
+html[data-vt-layout]::view-transition-new(vt-simple-tab-1),
+html[data-vt-layout]::view-transition-new(vt-simple-tab-2) {
+  animation: goblin-tab-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.14s both;
+}
+html[data-vt-layout]::view-transition-new(vt-simple-tab-1) {
+  animation-delay: 0.18s;
+}
+html[data-vt-layout]::view-transition-new(vt-simple-tab-2) {
+  animation-delay: 0.22s;
+}
+@keyframes goblin-tab-out {
+  to {
+    transform: translateY(-75%);
+    opacity: 0;
+    filter: blur(4px);
+  }
+}
+@keyframes goblin-tab-in {
+  from {
+    transform: translateY(75%);
+    opacity: 0;
+    filter: blur(4px);
+  }
+}
+html[data-vt-layout]::view-transition-old(vt-brand),
+html[data-vt-layout]::view-transition-old(vt-switch) {
+  display: none;
+}
+
+/* The page's title and speed: each layout's text keeps its own size and crossfades while the box
+   moves, instead of the default full-width snapshot being squeezed or stretched into the other's */
+html[data-vt-layout]::view-transition-old(vt-page-title),
+html[data-vt-layout]::view-transition-new(vt-page-title),
+html[data-vt-layout]::view-transition-old(vt-page-speed),
+html[data-vt-layout]::view-transition-new(vt-page-speed) {
+  width: auto;
+  height: auto;
+}
+
+/* New download, Simple's "New download" pill <-> Detailed's narrow "+": one black pill resizes
+   to its new width while the label fades out and the + fades in, each kept at its own size and
+   centred (never stretched to fit the pill as it changes) */
+html[data-vt-nd-pair]::view-transition-group(vt-new-download) {
+  background: var(--color-foreground);
+  border-radius: 9999px;
+  overflow: clip;
+}
+html[data-vt-nd-pair]::view-transition-old(vt-new-download),
+html[data-vt-nd-pair]::view-transition-new(vt-new-download) {
+  width: auto;
+  height: 100%;
+  left: 50%;
+  translate: -50% 0;
+  object-fit: none;
+  mix-blend-mode: normal;
+}
+/* The label and the + swap with a quick crossfade inside the resizing pill */
+html[data-vt-nd-pair]::view-transition-old(vt-new-download) {
+  animation: goblin-leave 0.16s ease-out both;
+}
+html[data-vt-nd-pair]::view-transition-new(vt-new-download) {
+  animation: goblin-enter 0.24s ease-out 0.12s both;
+}
+
+/* Same size in both layouts: no fade, no resize, it just stays */
+html[data-vt-nd-same]::view-transition-group(vt-new-download),
+html[data-vt-nd-same]::view-transition-new(vt-new-download) {
+  animation: none;
+}
+html[data-vt-nd-same]::view-transition-old(vt-new-download) {
+  display: none;
+}
+
+/* The roll (RollText.tsx), letter by letter: the old word slides up out of a clipped line while
+   the new one rolls up from below, each letter a beat after the one before it */
+.goblin-roll {
+  /* Room round the letters, so tall letters, descenders and the sides are never cut; the
+     negative margin keeps the word exactly where plain text sits */
+  --roll-pad-y: 0.25em;
+  --roll-pad-x: 0.1em;
+  position: relative;
+  display: inline-flex;
+  overflow: hidden;
+  padding: var(--roll-pad-y) var(--roll-pad-x);
+  margin: calc(var(--roll-pad-y) * -1) calc(var(--roll-pad-x) * -1);
+}
+.goblin-roll-line {
+  display: inline-flex;
+}
+.goblin-roll-line > span {
+  display: inline-block;
+  white-space: pre;
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.goblin-roll-line:not(.goblin-roll-b) {
+  position: absolute;
+  top: var(--roll-pad-y);
+  left: var(--roll-pad-x);
+}
+/* Far enough to clear the window and its padding entirely, so nothing peeks at either edge */
+.goblin-roll-line:not(.goblin-roll-b) > span {
+  transition-duration: 0.38s;
+  transition-timing-function: cubic-bezier(0.55, 0, 0.75, 0.3);
+}
+.goblin-roll-line:not(.goblin-roll-b) > span[data-rolled] {
+  transform: translateY(-1.6em);
+}
+.goblin-roll-b > span {
+  transform: translateY(1.6em);
+}
+/* Rolling to a shorter word (or to nothing): the old word holds the place instead */
+.goblin-roll[data-hold-out] .goblin-roll-line:not(.goblin-roll-b) {
+  position: static;
+}
+.goblin-roll[data-hold-out] .goblin-roll-b {
+  position: absolute;
+  top: var(--roll-pad-y);
+  left: var(--roll-pad-x);
+}
+.goblin-roll-b > span[data-rolled] {
+  transform: none;
+}
+@keyframes goblin-roll-out {
+  to {
+    transform: translateY(-110%);
+  }
+}
+@keyframes goblin-roll-in {
+  from {
+    transform: translateY(110%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goblin-roll-line > span {
+    transition: none;
+  }
+}
+
+/* Free space in the top row: fades, blurs and shrinks toward search when the row runs short */
+.goblin-free {
+  transform-origin: right center;
+  transition:
+    opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.goblin-free[data-hidden] {
+  opacity: 0;
+  filter: blur(4px);
+  transform: scale(0.9);
+  pointer-events: none;
+}
+
+/* Settings opened from another window at one section: it glows once so it's found */
+@keyframes goblin-spotlight {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+  25%,
+  60% {
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 22%, transparent);
+  }
+}
+.goblin-spotlight {
+  border-radius: 14px;
+  animation: goblin-spotlight 1.6s cubic-bezier(0.22, 1, 0.36, 1) 0.25s;
+}
+
+/* Performance mode (store/useMotion): every animation still plays, but blur goes, the costliest
+   effect for a weak graphics chip; fades and scales are left to the graphics chip. */
+html[data-lite] *,
+html[data-lite] *::before,
+html[data-lite] *::after {
+  backdrop-filter: none !important;
+  filter: none !important;
+}
+
+/* Performance mode's layout switch: the new layout fades in (TitleBar, switchTo) */
+html[data-layout-fade] #root {
+  animation: goblin-layout-fade 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes goblin-layout-fade {
+  from {
+    opacity: 0.35;
+  }
+}
+
+/* The system's Reduce motion: nothing moves, fades or blurs; things change at once (store/useMotion) */
+html[data-reduce-motion] *,
+html[data-reduce-motion] *::before,
+html[data-reduce-motion] *::after {
+  animation: none !important;
+  transition: none !important;
+  filter: none !important;
+  backdrop-filter: none !important;
+  scroll-behavior: auto !important;
+}
+html[data-reduce-motion]::view-transition-group(*),
+html[data-reduce-motion]::view-transition-old(*),
+html[data-reduce-motion]::view-transition-new(*) {
+  animation: none !important;
+}

@@ -1,0 +1,577 @@
+/* The left panel (HeroPanel.tsx). Its glow takes the colour of what's downloading. Everything
+   that moves is transform or opacity, so the compositor does it; the glow is one gradient on its
+   own layer, and the rainbow turns by rotating that layer, never by repainting. */
+@property --g1 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #8e8f93;
+}
+@property --g2 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #2c2d30;
+}
+
+.hero {
+  --hero-ink: var(--text);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  /* Shrinks with the window, between a phone-ish column and a generous one */
+  width: clamp(280px, 34vw, 400px);
+  flex-shrink: 0;
+  overflow: hidden;
+  /* The preview's warm paper in light; OLED black in dark */
+  background: #f6f4f1;
+  box-shadow: inset -1px 0 0 var(--border);
+  color: var(--hero-ink);
+  transition:
+    --g1 1.6s ease,
+    --g2 1.6s ease;
+  contain: layout paint;
+}
+/* The window's top edge, in the panel: drag the window by it */
+.hero-bar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 44px;
+  flex-shrink: 0;
+  padding: 0 18px;
+  -webkit-app-region: drag;
+}
+.hero-bar.controls-left {
+  padding-left: 82px;
+}
+/* No window buttons: the title bar is shorter (theme.ts), and so is this, to match it */
+.hero-bar.controls-none {
+  height: 36px;
+}
+.hero-bar button {
+  -webkit-app-region: no-drag;
+}
+/* Too narrow for both: the list gets the window */
+@media (max-width: 899px) {
+  .hero {
+    display: none;
+  }
+}
+.hero[data-situation='paused'] {
+  /* Dark enough that the white cat and its label still read (about 3.4:1) */
+  --g1: #8a8c91 !important;
+  --g2: #5e5f64 !important;
+}
+.hero[data-situation='error'] {
+  --g1: #b8695a !important;
+  --g2: #8a4538 !important;
+}
+
+.hero-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    transparent 46%,
+    color-mix(in srgb, var(--g1) 22%, transparent) 62%,
+    var(--g1) 84%,
+    var(--g2) 100%
+  );
+}
+@media (prefers-color-scheme: dark) {
+  .hero {
+    background: var(--bg);
+  }
+  .hero-glow {
+    background: linear-gradient(
+      180deg,
+      transparent 0%,
+      transparent 50%,
+      color-mix(in srgb, var(--g2) 14%, transparent) 68%,
+      color-mix(in srgb, var(--g2) 50%, #000) 88%,
+      color-mix(in srgb, var(--g1) 62%, #000) 100%
+    );
+  }
+}
+/* Standby, and several kinds at once: as in the design preview, the single glow's colour walks
+   slowly round the colour wheel, one lap every 40 s. Same glow, no stripes; the colours blend. */
+.hero-rainbow,
+.hero[data-situation='empty'] {
+  animation: hero-hue 40s linear infinite;
+}
+@keyframes hero-hue {
+  0.0% {
+    --g1: hsl(10 72% 54%);
+    --g2: hsl(28 74% 38%);
+  }
+  8.33% {
+    --g1: hsl(40 72% 54%);
+    --g2: hsl(58 74% 38%);
+  }
+  16.67% {
+    --g1: hsl(70 72% 54%);
+    --g2: hsl(88 74% 38%);
+  }
+  25.0% {
+    --g1: hsl(100 72% 54%);
+    --g2: hsl(118 74% 38%);
+  }
+  33.33% {
+    --g1: hsl(130 72% 54%);
+    --g2: hsl(148 74% 38%);
+  }
+  41.67% {
+    --g1: hsl(160 72% 54%);
+    --g2: hsl(178 74% 38%);
+  }
+  50.0% {
+    --g1: hsl(190 72% 54%);
+    --g2: hsl(208 74% 38%);
+  }
+  58.33% {
+    --g1: hsl(220 72% 54%);
+    --g2: hsl(238 74% 38%);
+  }
+  66.67% {
+    --g1: hsl(250 72% 54%);
+    --g2: hsl(268 74% 38%);
+  }
+  75.0% {
+    --g1: hsl(280 72% 54%);
+    --g2: hsl(298 74% 38%);
+  }
+  83.33% {
+    --g1: hsl(310 72% 54%);
+    --g2: hsl(328 74% 38%);
+  }
+  91.67% {
+    --g1: hsl(340 72% 54%);
+    --g2: hsl(358 74% 38%);
+  }
+  100.0% {
+    --g1: hsl(10 72% 54%);
+    --g2: hsl(28 74% 38%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-rainbow,
+  .hero[data-situation='empty'] {
+    animation: none;
+  }
+}
+
+.hero-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: clamp(18px, 4vh, 36px) clamp(16px, 2.4vw, 24px) 12px;
+  scrollbar-width: none;
+}
+.hero-top {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: center;
+}
+.hero-file {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.hero-file:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
+.hero-status {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.hero-speed {
+  margin-top: clamp(6px, 2vh, 14px);
+  font-variant-numeric: tabular-nums;
+  font-weight: 200;
+  /* Scales with the panel, so it never wraps or clips */
+  font-size: clamp(44px, 20cqw, 84px);
+  line-height: 1;
+  letter-spacing: -0.04em;
+  white-space: nowrap;
+}
+.hero-speed-md {
+  font-size: clamp(40px, 17cqw, 72px);
+}
+.hero-speed small {
+  margin-left: 4px;
+  font-size: 0.26em;
+  font-weight: 300;
+  letter-spacing: 0;
+}
+.hero-ready {
+  margin-top: 14px;
+  font-size: clamp(40px, 15cqw, 56px);
+  font-weight: 200;
+  letter-spacing: -0.04em;
+}
+.hero-sub {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.hero-sub b {
+  color: var(--hero-ink);
+  font-weight: 500;
+}
+.hero-stats {
+  margin-top: clamp(16px, 4vh, 28px);
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: 14px 6px;
+  /* The app's card (goblin-card): one corner and border for both, since they morph into each other */
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid rgba(23, 24, 27, 0.07);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.hero-stats div {
+  min-width: 0;
+  padding: 0 4px;
+}
+.hero-stats div + div {
+  border-left: 1px solid var(--border);
+}
+.hero-stats .hero-stat-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 0 auto 8px;
+}
+.hero-stats b {
+  display: block;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.hero-stats span {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero-chart {
+  position: relative;
+  margin-top: 14px;
+}
+.hero-chart svg {
+  display: block;
+  width: 100%;
+  height: clamp(56px, 11vh, 96px);
+  overflow: visible;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 32%);
+  mask-image: linear-gradient(90deg, transparent, #000 32%);
+}
+.hero-dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--g1);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.hero-chart-labels {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.hero-chart-labels b {
+  color: var(--hero-ink);
+  font-weight: 500;
+}
+
+.hero-nets {
+  margin-top: 14px;
+  padding: 4px 12px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid rgba(23, 24, 27, 0.07);
+  text-align: left;
+}
+@media (prefers-color-scheme: dark) {
+  .hero-stats,
+  .hero-nets {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+}
+.hero-net {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto 34px auto;
+  gap: 10px;
+  align-items: center;
+  height: 36px;
+  font-size: 12.5px;
+}
+.hero-net + .hero-net {
+  border-top: 1px solid var(--border);
+}
+.hero-net i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+}
+.hero-net.off {
+  color: var(--text-secondary);
+}
+.hero-net.off i {
+  opacity: 0.35;
+}
+.hero-share {
+  text-align: right;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+@container (max-width: 300px) {
+  .hero-share {
+    display: none;
+  }
+  .hero-net {
+    grid-template-columns: 8px minmax(0, 1fr) auto auto;
+  }
+}
+
+.hero-caption {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  text-align: left;
+}
+/* Exactly four whole rows (height set from the measured tiles), never cut off */
+.hero-chunks-win {
+  margin-top: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.hero-chunks {
+  display: grid;
+  grid-template-columns: repeat(22, 1fr);
+  gap: 3px;
+  transition: transform 0.9s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.hero-chunks i {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 3px;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 0.75px var(--hero-ink);
+}
+.hero-chunks i.done {
+  background: var(--hero-ink);
+}
+/* Filling left to right by scaling, not by width, so it's never a layout change */
+.hero-chunks i b {
+  position: absolute;
+  inset: 0;
+  background: var(--hero-ink);
+  transform-origin: left;
+  transition: transform 0.6s linear;
+}
+
+.hero-actions {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  padding: 12px 16px clamp(16px, 3.5vh, 28px);
+}
+.hero-round {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  background: rgba(255, 255, 255, 0.12);
+}
+.hero-round:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+.hero-hold {
+  --hold: 0;
+  position: relative;
+}
+.hero-hold-pct {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  translate: -50% 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  opacity: 0;
+  transition: opacity 0.15s;
+  pointer-events: none;
+}
+.hero-hold[data-holding] .hero-hold-pct {
+  opacity: 0.9;
+}
+/* Light mode's paler glows (torrent green, paused grey) are too light for small white text on
+   their own: a faint shadow keeps it readable */
+@media (prefers-color-scheme: light) {
+  .hero-pet-label,
+  .hero-hold-pct {
+    text-shadow: 0 1px 2px rgb(0 0 0 / 0.28);
+  }
+}
+.hero-hold::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background: conic-gradient(#fff calc(var(--hold) * 360deg), transparent 0);
+  -webkit-mask: radial-gradient(circle, transparent 21px, #000 21.5px);
+  mask: radial-gradient(circle, transparent 21px, #000 21.5px);
+  pointer-events: none;
+}
+/* Quiet sizes for short windows: the pet shrinks rather than pushing anything off screen */
+@media (max-height: 640px) {
+  .pet-lg {
+    width: 64px;
+    height: 64px;
+  }
+  .pet-lg svg {
+    width: 40px;
+    height: 40px;
+  }
+}
+/* Simple <-> Detailed (TitleBar's switchTo): the parts both views share morph into each other;
+   everything else fades. Transform and opacity only, on snapshots, so the GPU does it. */
+.vt-title {
+  view-transition-name: hero-title;
+}
+.vt-speed {
+  view-transition-name: hero-speed;
+}
+.vt-card {
+  view-transition-name: hero-card;
+}
+.hero-actions {
+  view-transition-name: hero-actions;
+}
+/* The rest of the panel (chart, chunk map): only this moves, never the list beside it */
+.hero-scroll {
+  view-transition-name: hero-body;
+}
+::view-transition-group(*) {
+  animation-duration: 0.5s;
+  animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+}
+::view-transition-old(*),
+::view-transition-new(*) {
+  animation-duration: 0.32s;
+}
+/* Text keeps its shape while it scales, instead of stretching */
+::view-transition-old(hero-speed),
+::view-transition-new(hero-speed),
+::view-transition-old(hero-title),
+::view-transition-new(hero-title) {
+  height: 100%;
+  object-fit: contain;
+}
+/* The stats card and the networks card differ in height: one card outline (on the group) resizes,
+   and only the contents crossfade inside it, instead of two outlines ghosting over each other */
+html[data-vt-layout] .vt-card {
+  background: transparent;
+  border-color: transparent;
+}
+html[data-vt-layout]::view-transition-group(hero-card) {
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px rgba(23, 24, 27, 0.07);
+  overflow: clip;
+}
+@media (prefers-color-scheme: dark) {
+  html[data-vt-layout]::view-transition-group(hero-card) {
+    background: rgba(255, 255, 255, 0.06);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  }
+}
+html[data-vt-layout]::view-transition-old(hero-card),
+html[data-vt-layout]::view-transition-new(hero-card) {
+  height: auto;
+  object-fit: none;
+  object-position: top;
+}
+/* What only one view has rises in a moment after the rest starts moving */
+::view-transition-new(hero-body) {
+  animation: hero-rise 0.45s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
+}
+::view-transition-old(hero-body) {
+  animation: hero-fade-out 0.2s ease both;
+}
+/* Nothing in the panel changes: it isn't animated at all */
+html[data-vt-panel='still']::view-transition-group(hero-body),
+html[data-vt-panel='still']::view-transition-group(hero-actions),
+html[data-vt-panel='still']::view-transition-group(hero-title),
+html[data-vt-panel='still']::view-transition-group(hero-speed),
+html[data-vt-panel='still']::view-transition-group(hero-card),
+html[data-vt-panel='still']::view-transition-new(hero-body),
+html[data-vt-panel='still']::view-transition-new(hero-actions),
+html[data-vt-panel='still']::view-transition-new(hero-title),
+html[data-vt-panel='still']::view-transition-new(hero-speed),
+html[data-vt-panel='still']::view-transition-new(hero-card) {
+  animation: none;
+}
+html[data-vt-panel='still']::view-transition-old(hero-body),
+html[data-vt-panel='still']::view-transition-old(hero-actions),
+html[data-vt-panel='still']::view-transition-old(hero-title),
+html[data-vt-panel='still']::view-transition-old(hero-speed),
+html[data-vt-panel='still']::view-transition-old(hero-card) {
+  display: none;
+}
+@keyframes hero-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes hero-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-chunks,
+  .hero-chunks i b {
+    animation: none;
+    transition: none;
+  }
+}

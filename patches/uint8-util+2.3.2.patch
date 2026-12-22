@@ -1,0 +1,15 @@
+diff --git a/node_modules/uint8-util/dist/src/node.js b/node_modules/uint8-util/dist/src/node.js
+index cb9a0fa..310097d 100644
+--- a/node_modules/uint8-util/dist/src/node.js
++++ b/node_modules/uint8-util/dist/src/node.js
+@@ -20,6 +20,10 @@ export async function hash(data, format, algo = 'sha1') {
+     algo = algo.replace('sha-', 'sha');
+     if (data instanceof ArrayBuffer)
+         data = new Uint8Array(data);
++    // BandwidthGoblin: torrent pieces are checked on the app's worker threads, spread over the
++    // computer's cores, rather than one at a time on the main thread (see src/main/workers).
++    if (globalThis.__bandwidthGoblinHash)
++        return globalThis.__bandwidthGoblinHash(data, algo, format);
+     const out = createHash(algo).update(data);
+     if (format)
+         return out.digest(format);

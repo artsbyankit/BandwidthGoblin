@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Logo: original vs vector</title>
+<style>
+ body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#f2f1ee;color:#222;display:flex;flex-direction:column;align-items:center;gap:18px;padding:28px}
+ .row{display:flex;gap:24px;align-items:flex-start}
+ figure{margin:0;text-align:center} figure img,figure .stack{width:368px;height:310px;border-radius:14px;display:block}
+ .stack{position:relative} .stack img{position:absolute;inset:0;width:100%;height:100%}
+ .stack img.v{opacity:.5;mix-blend-mode:difference}
+ figcaption{margin-top:8px;color:#777}
+ .big img{width:220px;height:220px;object-fit:cover;object-position:50% 52%;border-radius:22%}
+</style></head><body>
+<div class="row">
+  <figure><img src="original.png" alt="Original logo"><figcaption>Your original</figcaption></figure>
+  <figure><img src="logo.svg" alt="Vector logo"><figcaption>Vector: 20 anchor points, within ~1 px</figcaption></figure>
+  <figure><div class="stack"><img src="original.png" alt=""><img class="v" src="logo.svg" alt=""></div><figcaption>Overlay: dark means they match</figcaption></figure>
+</div>
+<div class="row">
+  <figure><img style="width:200px;height:200px" src="logo-light.svg" alt="Black cat on white"><figcaption>Light mode</figcaption></figure>
+  <figure><img style="width:200px;height:200px" src="logo-dark.svg" alt="White cat on black"><figcaption>Dark mode</figcaption></figure>
+  <figure><img style="width:200px;height:200px" src="app-icon-light.png" alt="App icon, light"><figcaption>App icon, light mode</figcaption></figure>
+  <figure><img style="width:200px;height:200px" src="app-icon-dark.png" alt="App icon, dark"><figcaption>App icon, dark mode (default)</figcaption></figure>
+</div>
+</body></html>
