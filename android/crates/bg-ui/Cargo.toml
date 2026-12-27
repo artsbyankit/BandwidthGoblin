@@ -1,0 +1,13 @@
+[package]
+name = "bg-ui"
+description = "BandwidthGoblin's phone screens, drawn with egui. No platform code: the Android app and the desktop preview both run it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Only egui itself: no window, no renderer, so this crate builds for any target.
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+resvg = { version = "0.51", default-features = false }
+# Reads font files to find one with a missing letter (as the desktop app does).
+ttf-parser = "0.25"

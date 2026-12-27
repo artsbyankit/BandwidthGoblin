@@ -3,12 +3,21 @@
 <h1 align="center">BandwidthGoblin</h1>
 
 <p align="center">
-  A free, open-source download manager that uses every connection your computer has at once:<br>
-  Wi-Fi, Ethernet and a tethered phone, together on one download. Written in Rust.
+  A free, open-source download manager that uses every connection you have at once:<br>
+  Wi-Fi, Ethernet, mobile data and a tethered phone, together on one download.<br>
+  For Android, Mac, Windows and Linux. Written in Rust.
 </p>
 
+<h3 align="center">Download</h3>
+
+| Android | Mac | Windows | Linux |
+| :---: | :---: | :---: | :---: |
+| **[Android 8 or newer](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-android.apk)** | **[M1 or later](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-mac-apple-silicon.dmg)** | **[Windows 10 and 11](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-windows-x64.zip)** | **[Ubuntu, Debian](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-linux-amd64.deb)** ([ARM](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-linux-arm64.deb)) |
+| | [Intel](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-mac-intel.dmg) | | [Others](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-linux-x86_64.tar.gz) ([ARM](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-linux-aarch64.tar.gz)) |
+
 <p align="center">
-  <a href="https://github.com/artsbyankit/BandwidthGoblin/releases/latest"><b>Download</b></a> ·
+  <a href="https://github.com/artsbyankit/BandwidthGoblin/releases/latest">This version's page</a> ·
+  <a href="#check-a-download">Checksums</a> ·
   <a href="STATUS.md"><b>What works and what doesn't yet</b></a> ·
   <a href="CHANGELOG.md">What changed</a> ·
   <a href="ROADMAP.md">What comes next</a> ·
@@ -20,6 +29,19 @@
 </p>
 
 <p align="center"><img src="assets/screenshot.png" width="820" alt="Two torrents and a YouTube video downloading"></p>
+
+## New: BandwidthGoblin for Android
+
+The same engine now runs on your phone. One download uses Wi-Fi and mobile data at once, and a USB network adapter if you plug one in.
+
+<p align="center"><img src="assets/screenshot-android.png" width="820" alt="The Android app: downloads over Wi-Fi and mobile data, a download's details, and the dark theme"></p>
+
+- YouTube videos, torrents and ordinary links; share a link from any app to BandwidthGoblin
+- Downloads carry on with the screen off, and wait when the internet goes away
+- A data limit for each network, so mobile data doesn't run out
+- No account, no ads, no tracking. [Install it](#android-8-or-newer)
+
+**Coming soon: a Firefox extension for Android.** "Send to BandwidthGoblin" hands the page you are on, or the file you tap, straight to the app.
 
 Since version 2.0 this is a new app, written from scratch in Rust; version 1.0 was built with Electron. The [change log](CHANGELOG.md) says what that changes for you, and the [checklist](STATUS.md) what works, what is half tested and what is still in progress.
 
@@ -41,38 +63,64 @@ The work on top of Plexo is vibe coded, written with AI ([Claude Code](https://c
 
 ## Install
 
-Get the file for your computer from the [latest release](https://github.com/artsbyankit/BandwidthGoblin/releases/latest). The builds aren't signed with a paid certificate, so your system asks before the first start.
+Each link gets the latest version. The builds aren't signed with a paid certificate, so your system asks before the first start.
+
+### Android 8 or newer
+
+1. Download the **[app file](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-android.apk)** on the phone and open it. It is for 64-bit ARM phones, which is nearly every phone of recent years.
+2. Android asks whether your browser may install apps: allow it, then choose **Install**.
+
+It isn't in the Play Store. It has been tried on one phone, a Pixel 9a. For a newer version, install the new file over the old one; your list stays.
 
 ### Mac (macOS 11 or newer)
 
-1. Download the `.dmg`: `apple-silicon` for M1 and later, `intel` for older Macs.
+1. Download the `.dmg` for **[M1 or later](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-mac-apple-silicon.dmg)** or for **[Intel](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-mac-intel.dmg)**.
 2. Open it and drag BandwidthGoblin onto Applications.
 3. Open the app. If macOS says it can't check it, go to System Settings, Privacy & Security, and choose **Open Anyway**.
 
 ### Windows 10 and 11
 
-1. Download the `windows` `.zip` and unpack it anywhere.
+1. Download the **[zip](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-windows-x64.zip)** and unpack it anywhere.
 2. Start `BandwidthGoblin.exe`. At "Windows protected your PC", choose **More info**, then **Run anyway**.
 
 ### Linux
 
-On Ubuntu 22.04, Debian 12 or newer, download the `.deb` (`amd64` for most PCs, `arm64` for ARM) and install it:
+On Ubuntu 22.04, Debian 12 or newer, download the **[`.deb`](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-linux-amd64.deb)** (or the one [for ARM](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-linux-arm64.deb)) and install it:
 
 ```bash
-sudo apt install ./bandwidthgoblin_*.deb
+sudo apt install ./BandwidthGoblin-linux-*.deb
 ```
 
-On any other distribution, unpack the `.tar.gz` for yourself only:
+On any other distribution, unpack the **[`.tar.gz`](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-linux-x86_64.tar.gz)** ([ARM](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/BandwidthGoblin-linux-aarch64.tar.gz)) for yourself only:
 
 ```bash
-tar xzf bandwidthgoblin-*-linux-*.tar.gz -C ~/.local --strip-components=1
+tar xzf BandwidthGoblin-linux-*.tar.gz -C ~/.local --strip-components=1
 ```
 
-The Mac version is the one used every day. **The Windows and Linux versions are new and have hardly been tried**: please say what breaks.
+### Tested on Mac, Windows, Ubuntu and Android
+
+| System | | What it ran on |
+| --- | --- | --- |
+| **Mac** | ✅ | an Intel Mac with macOS 15, used every day |
+| **Windows** | ✅ | a PC with Windows 11: a file over 5 GB, a torrent, YouTube, and Ethernet with an iPhone on one download |
+| **Ubuntu** | ✅ | a PC with Ubuntu, with version 2.0.1; what is new in 2.1.0 hasn't been run there yet |
+| **Android** | ✅ | a Pixel 9a with Android 16 |
+
+Those are single devices, so yours may show something new: please [say what breaks](https://github.com/artsbyankit/BandwidthGoblin/issues). Not tried yet: a Mac with M1 or later, other Linux systems beyond a short look, and other phones and tablets.
+
+### Check a download
+
+A checksum shows that a file arrived whole and is the one published here. [SHA256SUMS.txt](https://github.com/artsbyankit/BandwidthGoblin/releases/latest/download/SHA256SUMS.txt) lists one for every file. Work out your file's and compare:
+
+```bash
+shasum -a 256 BandwidthGoblin-*
+```
+
+On Windows, in PowerShell: `Get-FileHash BandwidthGoblin-windows-x64.zip`.
 
 ### Browser extension
 
-It hands the downloads your browser starts to the app, and finds the files of posts a site shows only to you. It isn't in any store: load the [extension](extension) folder by hand, as [its page](extension/README.md) explains.
+It hands the downloads your browser starts to the app, and finds the files of posts a site shows only to you. It isn't in any store: load the [extension](extension) folder by hand, as [its page](extension/README.md) explains. One for Firefox on Android is coming soon.
 
 ## What it does
 
@@ -102,7 +150,7 @@ You need [Rust](https://rustup.rs) (stable) and a C compiler. [docs/windows-linu
 cargo run --release -p bandwidthgoblin
 ```
 
-To make the files in the releases: `scripts/bundle-macos.sh --dmg`, `scripts/bundle-linux.sh` or `scripts/bundle-windows.ps1`. The tests use a local test server:
+To make the files in the releases: `scripts/bundle-macos.sh --dmg`, `scripts/bundle-linux.sh` or `scripts/bundle-windows.ps1`; for Android, see [its page](android/README.md). The tests use a local test server:
 
 ```bash
 cargo test --workspace
@@ -112,6 +160,7 @@ cargo test --workspace
 | --- | --- |
 | `crates/bg-core` | the download engine, with no window |
 | `crates/bg-desktop` | the desktop app |
+| `android` | the Android app, on the same engine |
 | `extension` | the browser extension |
 | `scripts` | make the installers |
 

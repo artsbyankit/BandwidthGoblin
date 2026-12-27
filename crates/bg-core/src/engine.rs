@@ -167,6 +167,8 @@ pub struct NetworkView {
     pub used_bytes: u64,
     /// It has reached its data limit and is left alone until the count starts again.
     pub over_limit: bool,
+    /// It is connected, but nothing asked for through it is answered. It keeps being tried.
+    pub stuck: bool,
     /// False once it is disconnected.
     pub connected: bool,
 }
@@ -398,6 +400,8 @@ struct NetRt {
     sent: Arc<AtomicU64>,
     /// Set while the network is at its data limit.
     over: Arc<AtomicBool>,
+    /// Set while nothing asked for through it is answered.
+    stuck: Arc<AtomicBool>,
 }
 
 struct State {
@@ -429,6 +433,8 @@ struct State {
     data_key: u64,
     /// By network id: set while it is at its limit. Running downloads watch these.
     over: HashMap<String, Arc<AtomicBool>>,
+    /// By [`net_key`]: whether the last request over it found no way through.
+    stuck: HashMap<String, Arc<AtomicBool>>,
     /// By network id: its speed limit. Running downloads go by these.
     paces: HashMap<String, Arc<SpeedLimit>>,
     net_speeds: HashMap<String, f64>,
@@ -556,6 +562,7 @@ impl Engine {
                 data_period: saved.data_period,
                 data_key: if saved.data_key == 0 { period_key(saved.data_period) } else { saved.data_key },
                 over: HashMap::new(),
+                stuck: HashMap::new(),
                 paces: HashMap::new(),
                 net_speeds: HashMap::new(),
                 clients: HashMap::new(),
@@ -794,6 +801,7 @@ impl Engine {
                 session_bytes: state.counters.get(&network.id).map_or(0, |c| c.load(Ordering::Relaxed)),
                 used_bytes: data_used(&state, &network.id),
                 over_limit: state.over.get(&network.id).is_some_and(|o| o.load(Ordering::Relaxed)),
+                stuck: connected && state.stuck.get(&net_key(network)).is_some_and(|s| s.load(Ordering::Relaxed)),
                 network: network.clone(),
             })
             .collect()
@@ -1719,9 +1727,10 @@ fn networks_in_use(inner: &Inner) -> Result<Vec<Arc<NetRt>>, String> {
         let counter = state.counters.entry(id.clone()).or_default().clone();
         let over = state.over.entry(id.clone()).or_default().clone();
         let sent = state.sent.entry(id.clone()).or_default().clone();
+        let stuck = state.stuck.entry(key.clone()).or_default().clone();
         let stop = state.stops.entry(key.clone()).or_default().clone();
         let pace = state.paces.entry(id.clone()).or_default().clone();
-        out.push(Arc::new(NetRt { id, pace, key, address: network.map(|n| n.address), stop, client, counter, sent, over }));
+        out.push(Arc::new(NetRt { id, pace, key, address: network.map(|n| n.address), stop, client, counter, sent, over, stuck }));
     }
     Ok(out)
 }
@@ -3615,6 +3624,13 @@ async fn stream_loop(ctx: Arc<RunCtx>, network: Arc<NetRt>, id: u64, stop: Cance
         let began = Instant::now();
         let mut received = 0u64;
         let outcome = fetch(&ctx, network, &stop, id, &claimed, &mut received).await;
+        match &outcome {
+            // (An answer, even a refusal, came through it.)
+            _ if received > 0 => network.stuck.store(false, Ordering::Relaxed),
+            Outcome::Refused(..) => network.stuck.store(false, Ordering::Relaxed),
+            Outcome::Failed(_) => network.stuck.store(true, Ordering::Relaxed),
+            _ => {}
+        }
 
         if crate::net::dev_var("BG_LOG").is_some() {
             let what = match &outcome {

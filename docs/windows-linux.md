@@ -1,6 +1,6 @@
 # Checking the app on Windows and Linux
 
-The code was written on a Mac and has hardly been tried on either system. This is what to check on
+The code was written on a Mac and has been tried on one PC with Windows 11 and one with Ubuntu. This is what to check on
 
 ## Windows 10 or 11
 

@@ -1,0 +1,817 @@
+use bg_ui::demo::Demo;
+use bg_ui::model::{Backend, Host};
+use bg_ui::{App, Platform};
+use winit::platform::android::activity::AndroidApp;
+
+pub(crate) mod files;
+mod service;
+
+#[no_mangle]
+fn android_main(app: AndroidApp) {
+    // Release builds log only warnings and errors, and nothing the app logs names a link or a file.
+    let level = if cfg!(debug_assertions) { log::LevelFilter::Info } else { log::LevelFilter::Warn };
+    android_logger::init_once(android_logger::Config::default().with_max_level(level).with_tag("BandwidthGoblin"));
+    log::info!("starting");
+    // The download service's methods are bound before anything can start it.
+    let list = app.internal_data_path().map(|d| d.join("engine").join("engine.json"));
+    if with_env(&app, |env, activity| service::init(env, activity, list.clone())).is_none() {
+        log::warn!("the download service is not available");
+    }
+    let options = eframe::NativeOptions { android_app: Some(app.clone()), ..Default::default() };
+    let result = eframe::run_native("BandwidthGoblin", options, Box::new(move |_cc| {
+        let host = AndroidHost::new(app.clone());
+        let mut backend = engine(&app, &host);
+        let ctx = _cc.egui_ctx.clone();
+        let wake = ctx.clone();
+        let _ = service::WAKE.set(Box::new(move || wake.request_repaint()));
+        backend.set_waker(Box::new(move || ctx.request_repaint()));
+        Ok(Box::new(Shell {
+            host,
+            app,
+            ui: App::new(),
+            backend,
+            reduce_motion: None,
+            font_scale: None,
+            read_at: 0.0,
+            last_frame: 0.0,
+            bars: None,
+            bars_dark: None,
+            keyboard: Keyboard::default(),
+        }))
+    }));
+    if let Err(e) = result {
+        log::error!("eframe stopped: {e}");
+    }
+    // Only one event loop can ever run in a process: once the window is gone for good
+    // (Back), the process ends, so the next launch starts afresh instead of a blank screen.
+    std::process::exit(0);
+}
+
+/// The real engine: its list and saved progress in the app's own storage, downloads in
+/// the phone's Download/BandwidthGoblin. Should it fail to start, the stand-in keeps the
+/// screens usable and the log says why.
+fn engine(app: &AndroidApp, host: &AndroidHost) -> Box<dyn Backend> {
+    let data = app.internal_data_path().unwrap_or_else(|| std::path::PathBuf::from("/data/local/tmp")).join("engine");
+    let downloads = host
+        .folders()
+        .into_iter()
+        .next()
+        .map(|(_, path)| std::path::PathBuf::from(path))
+        .unwrap_or_else(|| data.join("downloads"));
+    let _ = std::fs::create_dir_all(&downloads);
+    let mut backend: Box<dyn Backend> = match bg_engine::CoreBackend::new(data, downloads) {
+        Ok(core) => {
+            // The background worker pauses for Battery Saver with the app hidden.
+            service::set_engine(core.engine());
+            Box::new(core)
+        }
+        Err(e) => {
+            log::error!("engine did not start: {e}");
+            Box::new(Demo::new())
+        }
+    };
+    // The phone's internet networks before anything can start, so a saved download never
+    // goes out over the carrier's calling channel at launch.
+    backend.set_platform_networks(networks(app));
+    backend
+}
+
+/// The on-screen keyboard: whether it was wanted last frame, its overlap, and the window's
+/// height without it (to tell how much Android already shrank the window for it).
+#[derive(Default)]
+struct Keyboard {
+    wanted: bool,
+    /// Pixels of the window the keyboard covers, and when that was last read.
+    overlap: f32,
+    read_at: f64,
+    /// The window's size in pixels with the keyboard down.
+    full: Option<(u32, u32)>,
+}
+
+struct Shell {
+    app: AndroidApp,
+    ui: App,
+    backend: Box<dyn Backend>,
+    host: AndroidHost,
+    /// The phone's animation and text-size settings, and when they were last read.
+    reduce_motion: Option<bool>,
+    font_scale: Option<f32>,
+    read_at: f64,
+    /// When the last frame was drawn: a long gap means the app was hidden and is back.
+    last_frame: f64,
+    /// The status bar, navigation bar and camera cutout, in pixels (left, top, right,
+    /// bottom), and the screen size they were read for: read again when it turns.
+    bars: Option<([i32; 4], (u32, u32))>,
+    /// The theme the status and navigation bar icons were last set for.
+    bars_dark: Option<bool>,
+    keyboard: Keyboard,
+}
+
+impl eframe::App for Shell {
+    /// egui grows its glyph atlas up to the GPU's largest texture (it reached 128 MB on the
+    /// desktop); 4096 is plenty for a phone's text and keeps memory low.
+    fn raw_input_hook(&mut self, _ctx: &eframe::egui::Context, raw_input: &mut eframe::egui::RawInput) {
+        raw_input.max_texture_side = Some(raw_input.max_texture_side.unwrap_or(4096).min(4096));
+    }
+
+    fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // Hidden, the app draws nothing and asks the phone nothing: eframe drops the window and
+        // no frames come. Back in front after a gap, everything is read again at once.
+        let t = ctx.input(|i| i.time);
+        let back = t - self.last_frame > 1.5;
+        self.last_frame = t;
+        if back {
+            self.host.shared_at = None;
+        }
+        // Animation and text-size settings: read again every few seconds (a frame drawn after
+        // a change in the phone's settings picks it up without a restart).
+        if back || t - self.read_at > 3.0 || self.reduce_motion.is_none() {
+            self.read_at = t;
+            self.reduce_motion = Some(animations_off(&self.app).unwrap_or(false));
+            self.font_scale = Some(font_scale(&self.app).unwrap_or(1.0));
+            // Which networks reach the internet, as Android sees them (not the carrier's
+            // calling channel), named as the phone names them.
+            self.backend.set_platform_networks(networks(&self.app));
+        }
+        let reduce_motion = self.reduce_motion.unwrap_or(false);
+        // The phone's text size: everything grows with it, but never below a 320-pt-wide
+        // screen, the narrowest the layouts are made for.
+        let scale = self.font_scale.unwrap_or(1.0);
+        let width = ctx.content_rect().width() * ctx.zoom_factor();
+        let zoom = scale.clamp(1.0, (width / 320.0).max(1.0));
+        if (ctx.zoom_factor() - zoom).abs() > 0.01 {
+            ctx.set_zoom_factor(zoom);
+        }
+        let dark = matches!(self.app.config().ui_mode_night(), ndk::configuration::UiModeNight::Yes);
+        // The part of the window the system bars do not cover, in pixels; egui works in points.
+        let ppp = ctx.pixels_per_point();
+        // Android 15 draws every app edge to edge and NativeActivity then reports the whole
+        // window as free, so the bars' own sizes are asked for as well; the larger wins.
+        let content = self.app.content_rect();
+        let screen = ctx.content_rect();
+        let size = ((screen.width() * ppp) as u32, (screen.height() * ppp) as u32);
+        if self.bars.is_none_or(|(_, at)| at != size) || t - self.read_at < 0.01 {
+            if let Some(b) = system_bars(&self.app) {
+                self.bars = Some((b, size));
+            }
+        }
+        let [bl, bt, br, bb] = self.bars.map_or([0; 4], |(b, _)| b).map(|px| px.max(0) as f32 / ppp);
+        let inset_top = (content.top as f32 / ppp).max(bt);
+        let inset_bottom = if content.bottom > content.top { (screen.height() - content.bottom as f32 / ppp).max(bb) } else { bb };
+        let inset_left = (content.left as f32 / ppp).max(bl);
+        let inset_right = if content.right > content.left { (screen.width() - content.right as f32 / ppp).max(br) } else { br };
+        let inset_keyboard = self.keyboard(&ctx, t, size, self.bars.map_or(0, |(b, _)| b[3]));
+        self.ui.frame(ui, Platform { dark, reduce_motion, inset_top, inset_bottom, inset_left, inset_right, inset_keyboard: inset_keyboard / ppp }, self.backend.as_mut(), &mut self.host);
+        // The clock, signal and battery icons (and the navigation bar's) follow the app's
+        // theme, the in-app switch included: light icons on dark, dark icons on light.
+        let shown = self.ui.is_dark();
+        if self.bars_dark != Some(shown) {
+            self.bars_dark = Some(shown);
+            if bar_icons(&self.app, shown).is_none() {
+                log::warn!("could not set the system bar icons");
+            }
+        }
+    }
+}
+
+impl Shell {
+    /// Raises the keyboard when a box wants typing and lowers it when none does, and says how
+    /// much of the window it covers (pixels): the part over the navigation bar, and whatever
+    /// Android already took off the window for it, don't count.
+    fn keyboard(&mut self, ctx: &eframe::egui::Context, t: f64, size: (u32, u32), nav_px: i32) -> f32 {
+        let wants = ctx.egui_wants_keyboard_input();
+        if wants != self.keyboard.wanted {
+            self.keyboard.wanted = wants;
+            if wants {
+                self.app.show_soft_input(false);
+            } else {
+                self.app.hide_soft_input(false);
+            }
+            self.keyboard.read_at = f64::MIN;
+        }
+        // Read every frame while it matters, otherwise twice a second.
+        if wants || self.keyboard.overlap > 0.0 || t - self.keyboard.read_at > 0.5 {
+            self.keyboard.read_at = t;
+            let ime = ime_bottom(&self.app).unwrap_or(0);
+            if ime <= 0 {
+                self.keyboard.full = Some(size);
+                self.keyboard.overlap = 0.0;
+            } else {
+                let shrunk = match self.keyboard.full {
+                    Some((w, h)) if w == size.0 => h.saturating_sub(size.1) as i32,
+                    _ => 0,
+                };
+                self.keyboard.overlap = (ime - nav_px.max(0) - shrunk).max(0) as f32;
+                if self.keyboard.overlap > 0.0 {
+                    ctx.request_repaint();
+                }
+            }
+        }
+        self.keyboard.overlap
+    }
+}
+
+/// The phone itself: the clipboard (ClipboardManager), shared links, opening and sharing
+/// files, and keeping downloads going in the background.
+struct AndroidHost {
+    app: AndroidApp,
+    folders: std::sync::OnceLock<Vec<(String, String)>>,
+    /// When the activity's intent was last read for a shared link (None: read it now).
+    shared_at: Option<std::time::Instant>,
+    /// A message for the user from the last Open, Share or Show in folder.
+    notice: Option<String>,
+    /// Whether the app asked for notifications / unrestricted battery (asked once, ever).
+    asked: Asked,
+    /// A link has come in from the Firefox extension (bandwidthgoblin://add?url=…).
+    extension_seen: bool,
+    /// Settings' Allow already put the system's notification question once this run.
+    asked_from_settings: bool,
+    /// Whether KetChi is installed, and when that was last looked up (looked up again every 5 s).
+    ketchi: Option<(std::time::Instant, bool)>,
+    /// Downloads going at the last frame (MAX before the first).
+    last_active: usize,
+}
+
+/// What the app asked the user once, kept in a small file in its own storage.
+struct Asked {
+    file: Option<std::path::PathBuf>,
+    notifications: bool,
+    battery: bool,
+}
+
+impl Asked {
+    fn load(app: &AndroidApp) -> Self {
+        let file = app.internal_data_path().map(|d| d.join("asked"));
+        let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        Asked { file, notifications: text.contains("notifications"), battery: text.contains("battery") }
+    }
+    fn save(&self) {
+        if let Some(f) = &self.file {
+            let mut out = String::new();
+            if self.notifications {
+                out.push_str("notifications\n");
+            }
+            if self.battery {
+                out.push_str("battery\n");
+            }
+            let _ = std::fs::write(f, out);
+        }
+    }
+}
+
+impl AndroidHost {
+    fn new(app: AndroidApp) -> Self {
+        let asked = Asked::load(&app);
+        AndroidHost { app, folders: Default::default(), shared_at: None, notice: None, asked, extension_seen: false, asked_from_settings: false, ketchi: None, last_active: usize::MAX }
+    }
+
+    /// The saved file (or a torrent's folder) of a download.
+    fn file_of(item: &bg_ui::model::Item) -> std::path::PathBuf {
+        std::path::Path::new(&item.folder).join(&item.name)
+    }
+
+    /// Asks once for notifications (Android 13+) the first time a download starts, then, once
+    /// that dialog is gone, once for unrestricted battery use.
+    fn ask_once(&mut self, notify: bool) {
+        let focused = with_env(&self.app, |env, activity| env.call_method(activity, "hasWindowFocus", "()Z", &[]).ok()?.z().ok()).unwrap_or(false);
+        if !focused {
+            return;
+        }
+        if notify && !self.asked.notifications {
+            self.asked.notifications = true;
+            self.asked.save();
+            if ask_notifications(&self.app) {
+                return;
+            }
+        }
+        if !self.asked.battery && self.battery_unrestricted() == Some(false) {
+            self.asked.battery = true;
+            self.asked.save();
+            self.ask_battery();
+        }
+    }
+}
+
+impl Host for AndroidHost {
+    fn read_clipboard(&mut self) -> Option<String> {
+        clipboard(&self.app, None)
+    }
+    fn write_clipboard(&mut self, text: &str) {
+        let _ = clipboard(&self.app, Some(text));
+    }
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        self.app.internal_data_path()
+    }
+    /// A link shared to the app: when "Share" (or a magnet link) started it, and while it runs
+    /// (Main's onNewIntent puts each new intent in place), read about once a second.
+    fn take_shared(&mut self) -> Option<String> {
+        let now = std::time::Instant::now();
+        // Read at most once a second, but always right after a new intent (its wake may bring
+        // only one frame, and an idle screen draws no more).
+        let fresh = service::NEW_INTENT.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if !fresh && self.shared_at.is_some_and(|at| now - at < std::time::Duration::from_secs(1)) {
+            return None;
+        }
+        self.shared_at = Some(now);
+        let text = shared_text(&self.app)?;
+        // From the Firefox extension: bandwidthgoblin://add?url=<link>. Only the link is taken,
+        // and only a web or magnet link.
+        if let Some(query) = text.strip_prefix("bandwidthgoblin://add?") {
+            let link = query.split('&').find_map(|kv| kv.strip_prefix("url=")).map(percent_decode)?;
+            let ok = link.starts_with("https://") || link.starts_with("http://") || link.starts_with("magnet:?");
+            if !ok {
+                return None;
+            }
+            self.extension_seen = true;
+            return Some(link);
+        }
+        if text.starts_with("bandwidthgoblin:") {
+            return None;
+        }
+        Some(text)
+    }
+
+    fn extension_linked(&mut self) -> bool {
+        self.extension_seen
+    }
+
+    /// The page in Firefox (installed ones first: release, beta, nightly). With no Firefox, its
+    /// page in the app store, so the extension is never a dead end.
+    fn open_in_firefox(&mut self, url: &str) {
+        if !url.starts_with("https://") {
+            return;
+        }
+        let opened = with_env(&self.app, |env, activity| {
+            let firefox = files::FIREFOXES.iter().copied().find(|p| files::installed(env, activity, p));
+            Some(match firefox {
+                Some(p) => files::view_in(env, activity, url, Some(p)),
+                None => {
+                    let store = files::view_in(env, activity, "market://details?id=org.mozilla.firefox", None)
+                        || files::view_in(env, activity, "https://play.google.com/store/apps/details?id=org.mozilla.firefox", None);
+                    self.notice = Some(if store { "The extension needs Firefox: get it first, then tap again".to_owned() } else { "The extension needs Firefox, which isn't on this phone".to_owned() });
+                    store
+                }
+            })
+        });
+        if opened != Some(true) && self.notice.is_none() {
+            self.notice = Some("Firefox didn't open the page".to_owned());
+        }
+    }
+
+    /// A web page in the phone's browser (only https).
+    fn open_url(&mut self, url: &str) {
+        use jni::objects::JValue;
+        if !url.starts_with("https://") {
+            return;
+        }
+        with_env(&self.app, |env, activity| {
+            let action = env.new_string("android.intent.action.VIEW").ok()?;
+            let u = env.new_string(url).ok()?;
+            let uri = env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&u)]).ok()?.l().ok()?;
+            let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V", &[JValue::Object(&action), JValue::Object(&uri)]).ok()?;
+            env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)]).ok()?;
+            Some(())
+        });
+    }
+
+    /// The phone's shared folders. Since Android 11 an app may create its own files in
+    /// these by path (Download takes any file; Movies, Music and Documents their own kinds).
+    fn folders(&self) -> Vec<(String, String)> {
+        // Asked of the phone once (it is called while the sheet or Settings show).
+        self.folders.get_or_init(|| shared_folders(&self.app)).clone()
+    }
+
+    /// The share sheet: for the path of a saved file, the file itself; otherwise the text (a link).
+    fn share(&mut self, text: &str) {
+        let file = std::path::Path::new(text);
+        self.notice = if text.starts_with('/') && file.is_file() {
+            with_env(&self.app, |env, activity| Some(files::share_file(env, activity, file))).flatten()
+        } else {
+            with_env(&self.app, |env, activity| Some(files::share_text(env, activity, text))).flatten()
+        };
+    }
+
+    fn open(&mut self, item: &bg_ui::model::Item) {
+        let file = Self::file_of(item);
+        self.notice = with_env(&self.app, |env, activity| Some(files::open(env, activity, &file))).flatten();
+    }
+
+    fn ketchi_installed(&mut self) -> bool {
+        if let Some((at, yes)) = self.ketchi {
+            if at.elapsed().as_secs() < 5 {
+                return yes;
+            }
+        }
+        let yes = with_env(&self.app, |env, activity| Some(files::installed(env, activity, files::KETCHI))).unwrap_or(false);
+        self.ketchi = Some((std::time::Instant::now(), yes));
+        yes
+    }
+
+    fn watch_in_ketchi(&mut self, item: &bg_ui::model::Item) {
+        let file = Self::file_of(item);
+        self.notice = with_env(&self.app, |env, activity| Some(files::watch_in_ketchi(env, activity, &file))).flatten();
+    }
+
+    fn show_in_folder(&mut self, item: &bg_ui::model::Item) {
+        let file = Self::file_of(item);
+        let dir = if file.is_dir() { file } else { std::path::PathBuf::from(&item.folder) };
+        self.notice = with_env(&self.app, |env, activity| Some(files::show_folder(env, activity, &dir))).flatten();
+    }
+
+    fn take_notice(&mut self) -> Option<String> {
+        self.notice.take().or_else(service::take_notice)
+    }
+
+    fn set_saver_pause(&mut self, on: bool) {
+        service::set_saver_pause(on);
+    }
+
+    /// NotificationManager.areNotificationsEnabled (the permission on 13+, the switch on all).
+    fn notifications_allowed(&mut self) -> Option<bool> {
+        use jni::objects::JValue;
+        with_env(&self.app, |env, activity| {
+            let name = env.new_string("notification").ok()?;
+            let nm = env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)]).ok()?.l().ok()?;
+            env.call_method(&nm, "areNotificationsEnabled", "()Z", &[]).ok()?.z().ok()
+        })
+    }
+
+    /// The system's question the first time; after that (Android stops asking once it was
+    /// turned down), the app's own notification settings page.
+    fn ask_notifications(&mut self) {
+        use jni::objects::JValue;
+        if !self.asked_from_settings && ask_notifications(&self.app) {
+            self.asked_from_settings = true;
+            return;
+        }
+        with_env(&self.app, |env, activity| {
+            let action = env.new_string("android.settings.APP_NOTIFICATION_SETTINGS").ok()?;
+            let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).ok()?;
+            let key = env.new_string("android.provider.extra.APP_PACKAGE").ok()?;
+            let pkg = env.new_string(service::PKG).ok()?;
+            env.call_method(&intent, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&key), JValue::Object(&pkg)]).ok()?;
+            env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)]).ok()?;
+            Some(())
+        });
+    }
+
+    fn leave(&mut self) {
+        with_env(&self.app, |env, activity| env.call_method(activity, "moveTaskToBack", "(Z)Z", &[jni::objects::JValue::Bool(1)]).ok().map(|_| ()));
+    }
+
+    fn running(&mut self, active: usize, speed: f64, notify: bool, background: bool) {
+        service::running(active, speed, notify, background);
+        // The last download just ended (or the app just started with none going): let other apps see the files.
+        if active == 0 && self.last_active != 0 {
+            with_env(&self.app, |env, activity| {
+                files::publish_finished(env, activity);
+                Some(())
+            });
+        }
+        self.last_active = active;
+        if active > 0 && (!self.asked.battery || (notify && !self.asked.notifications)) {
+            self.ask_once(notify);
+        }
+    }
+
+    fn battery_unrestricted(&mut self) -> Option<bool> {
+        with_env(&self.app, |env, activity| {
+            let name = env.new_string("power").ok()?;
+            let pm = env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[jni::objects::JValue::Object(&name)]).ok()?.l().ok()?;
+            let pkg = env.new_string(service::PKG).ok()?;
+            env.call_method(&pm, "isIgnoringBatteryOptimizations", "(Ljava/lang/String;)Z", &[jni::objects::JValue::Object(&pkg)]).ok()?.z().ok()
+        })
+    }
+
+    fn ask_battery(&mut self) {
+        use jni::objects::JValue;
+        let asked = with_env(&self.app, |env, activity| {
+            let action = env.new_string("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS").ok()?;
+            let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).ok()?;
+            let uri = env.new_string(format!("package:{}", service::PKG)).ok()?;
+            let uri = env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&uri)]).ok()?.l().ok()?;
+            env.call_method(&intent, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;", &[JValue::Object(&uri)]).ok()?;
+            env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)]).ok()?;
+            Some(())
+        });
+        if asked.is_none() {
+            // Some phones hide the direct question: the list of apps and their battery use instead.
+            with_env(&self.app, |env, activity| {
+                let action = env.new_string("android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS").ok()?;
+                let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).ok()?;
+                env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)]).ok().map(|_| ())
+            });
+        }
+    }
+}
+
+/// Asks for permission to show notifications (Android 13+), if not given yet; true if asked.
+fn ask_notifications(app: &AndroidApp) -> bool {
+    use jni::objects::JValue;
+    with_env(app, |env, activity| {
+        let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I").ok()?.i().ok()?;
+        if sdk < 33 {
+            return Some(false);
+        }
+        let perm = env.new_string("android.permission.POST_NOTIFICATIONS").ok()?;
+        let granted = env.call_method(activity, "checkSelfPermission", "(Ljava/lang/String;)I", &[JValue::Object(&perm)]).ok()?.i().ok()? == 0;
+        if granted {
+            return Some(false);
+        }
+        let list = env.new_object_array(1, "java/lang/String", &perm).ok()?;
+        env.call_method(activity, "requestPermissions", "([Ljava/lang/String;I)V", &[JValue::Object(&list), JValue::Int(2)]).ok()?;
+        Some(true)
+    })
+    .unwrap_or(false)
+}
+
+/// How far up the on-screen keyboard reaches from the bottom of the window, in pixels (0 when
+/// it is down).
+fn ime_bottom(app: &AndroidApp) -> Option<i32> {
+    use jni::objects::JValue;
+    with_env(app, |env, activity| {
+        let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I").ok()?.i().ok()?;
+        let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[]).ok()?.l().ok()?;
+        let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[]).ok()?.l().ok()?;
+        let insets = env.call_method(&decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[]).ok()?.l().ok()?;
+        if insets.is_null() {
+            return None;
+        }
+        if sdk >= 30 {
+            let ime = env.call_static_method("android/view/WindowInsets$Type", "ime", "()I", &[]).ok()?.i().ok()?;
+            let i = env.call_method(&insets, "getInsets", "(I)Landroid/graphics/Insets;", &[JValue::Int(ime)]).ok()?.l().ok()?;
+            env.get_field(&i, "bottom", "I").ok()?.i().ok()
+        } else {
+            // Before Android 11 the bottom inset is the keyboard or the navigation bar, whichever
+            // is taller; the navigation bar is taken off by the caller.
+            env.call_method(&insets, "getSystemWindowInsetBottom", "()I", &[]).ok()?.i().ok()
+        }
+    })
+}
+
+/// Runs `f` with the JNI environment and the activity. Whatever happens inside, no Java
+/// exception is left pending for the next call; with one pending, the answer is None.
+fn with_env<T>(app: &AndroidApp, f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> Option<T>) -> Option<T> {
+    // SAFETY: both pointers come from android-activity and stay valid while the app runs;
+    // neither wrapper frees what it points to when dropped.
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }.ok()?;
+    let activity = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
+    let mut env = vm.attach_current_thread().ok()?;
+    // The app's thread stays attached for good, so local references would never be freed:
+    // each call gets its own frame of them.
+    let out = env
+        .with_local_frame(32, |env| Ok::<_, jni::errors::Error>(f(env, &activity)))
+        .ok()
+        .flatten();
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+        return None;
+    }
+    out
+}
+
+/// The phone's own shared folders, each with a BandwidthGoblin folder in it, from
+/// `Environment.getExternalStoragePublicDirectory` (so work profiles and other users get
+/// theirs, not /storage/emulated/0). Android 10 lets an app write there only through
+/// MediaStore, so on 10 the app's own folders are used; on 8 and 9 it asks to write to
+/// storage first.
+fn shared_folders(app: &AndroidApp) -> Vec<(String, String)> {
+    use jni::objects::JValue;
+    let names = [("Downloads", "Download"), ("Movies", "Movies"), ("Music", "Music"), ("Documents", "Documents")];
+    with_env(app, |env, activity| {
+        let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I").ok()?.i().ok()?;
+        if sdk <= 28 {
+            let perm = env.new_string("android.permission.WRITE_EXTERNAL_STORAGE").ok()?;
+            let list = env.new_object_array(1, "java/lang/String", &perm).ok()?;
+            let _ = env.call_method(activity, "requestPermissions", "([Ljava/lang/String;I)V", &[JValue::Object(&list), JValue::Int(1)]);
+            // A refusal or a quirk must not leave an exception pending for the calls below.
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+        }
+        let mut out = Vec::new();
+        for (label, dir) in names {
+            let d = env.new_string(dir).ok()?;
+            let file = if sdk == 29 {
+                env.call_method(activity, "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;", &[JValue::Object(&d)]).ok()?.l().ok()?
+            } else {
+                env.call_static_method("android/os/Environment", "getExternalStoragePublicDirectory", "(Ljava/lang/String;)Ljava/io/File;", &[JValue::Object(&d)]).ok()?.l().ok()?
+            };
+            if file.is_null() {
+                continue;
+            }
+            let path = env.call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+            let path: String = env.get_string(&path.into()).ok()?.into();
+            out.push((label.to_owned(), if sdk == 29 { path } else { format!("{path}/BandwidthGoblin") }));
+        }
+        Some(out)
+    })
+    .unwrap_or_default()
+}
+
+/// Reads the clipboard's text, or with `put`, puts text on it.
+fn clipboard(app: &AndroidApp, put: Option<&str>) -> Option<String> {
+    use jni::objects::JValue;
+    with_env(app, |env, activity| {
+        let name = env.new_string("clipboard").ok()?;
+        let manager = env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)]).ok()?.l().ok()?;
+        if let Some(text) = put {
+            let label = env.new_string("Link").ok()?;
+            let text = env.new_string(text).ok()?;
+            let clip = env.call_static_method("android/content/ClipData", "newPlainText", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;", &[JValue::Object(&label), JValue::Object(&text)]).ok()?.l().ok()?;
+            env.call_method(&manager, "setPrimaryClip", "(Landroid/content/ClipData;)V", &[JValue::Object(&clip)]).ok()?;
+            return None;
+        }
+        let clip = env.call_method(&manager, "getPrimaryClip", "()Landroid/content/ClipData;", &[]).ok()?.l().ok()?;
+        if clip.is_null() {
+            return None;
+        }
+        let item = env.call_method(&clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[JValue::Int(0)]).ok()?.l().ok()?;
+        let chars = env.call_method(&item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;", &[JValue::Object(activity)]).ok()?.l().ok()?;
+        if chars.is_null() {
+            return None;
+        }
+        let text = env.call_method(&chars, "toString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+        Some(env.get_string(&text.into()).ok()?.into())
+    })
+}
+
+/// %XX escapes in a link handed over in a query string ("+" left as it is: links keep theirs).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The text of the intent that opened the activity: EXTRA_TEXT of a SEND, or the link of a
+/// VIEW. The intent is then replaced by an empty one, so it isn't handled twice.
+fn shared_text(app: &AndroidApp) -> Option<String> {
+    use jni::objects::{JString, JValue};
+    with_env(app, |env, activity| {
+        let intent = env.call_method(activity, "getIntent", "()Landroid/content/Intent;", &[]).ok()?.l().ok()?;
+        if intent.is_null() {
+            return None;
+        }
+        let action = env.call_method(&intent, "getAction", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+        if action.is_null() {
+            return None;
+        }
+        let action: String = env.get_string(&JString::from(action)).ok()?.into();
+        let text = match action.as_str() {
+            "android.intent.action.SEND" => {
+                let key = env.new_string("android.intent.extra.TEXT").ok()?;
+                // Some apps put the text in as a CharSequence, which getStringExtra won't give.
+                let chars = env.call_method(&intent, "getCharSequenceExtra", "(Ljava/lang/String;)Ljava/lang/CharSequence;", &[JValue::Object(&key)]).ok()?.l().ok()?;
+                if chars.is_null() {
+                    return None;
+                }
+                env.call_method(&chars, "toString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?
+            }
+            "android.intent.action.VIEW" => env.call_method(&intent, "getDataString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?,
+            _ => return None,
+        };
+        let empty = env.new_object("android/content/Intent", "()V", &[]).ok()?;
+        let _ = env.call_method(activity, "setIntent", "(Landroid/content/Intent;)V", &[JValue::Object(&empty)]);
+        if text.is_null() {
+            return None;
+        }
+        env.get_string(&JString::from(text)).ok().map(String::from)
+    })
+    // Any app can share to this one: a link or a few is all it takes, so a huge share
+    // (64 KB and up) is turned away rather than parsed.
+    .filter(|t| !t.trim().is_empty() && t.len() <= 64 * 1024)
+}
+
+/// Android's text size setting (1.0 normal, up to 2.0), from the activity's Configuration.
+fn font_scale(app: &AndroidApp) -> Option<f32> {
+    with_env(app, |env, activity| {
+        let res = env.call_method(activity, "getResources", "()Landroid/content/res/Resources;", &[]).ok()?.l().ok()?;
+        let config = env.call_method(&res, "getConfiguration", "()Landroid/content/res/Configuration;", &[]).ok()?.l().ok()?;
+        env.get_field(&config, "fontScale", "F").ok()?.f().ok()
+    })
+    .filter(|s| s.is_finite() && *s > 0.0)
+}
+
+/// The space the status bar, navigation bar and camera cutout take, in pixels: left, top,
+/// right, bottom. None until the window is on screen.
+fn system_bars(app: &AndroidApp) -> Option<[i32; 4]> {
+    use jni::objects::JValue;
+    with_env(app, |env, activity| {
+        let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I").ok()?.i().ok()?;
+        let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[]).ok()?.l().ok()?;
+        let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[]).ok()?.l().ok()?;
+        let insets = env.call_method(&decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[]).ok()?.l().ok()?;
+        if insets.is_null() {
+            return None;
+        }
+        if sdk >= 30 {
+            let bars = env.call_static_method("android/view/WindowInsets$Type", "systemBars", "()I", &[]).ok()?.i().ok()?;
+            let cutout = env.call_static_method("android/view/WindowInsets$Type", "displayCutout", "()I", &[]).ok()?.i().ok()?;
+            let i = env.call_method(&insets, "getInsets", "(I)Landroid/graphics/Insets;", &[JValue::Int(bars | cutout)]).ok()?.l().ok()?;
+            let mut side = |name: &str| env.get_field(&i, name, "I").ok()?.i().ok();
+            Some([side("left")?, side("top")?, side("right")?, side("bottom")?])
+        } else {
+            let mut side = |name: &str| env.call_method(&insets, name, "()I", &[]).ok()?.i().ok();
+            Some([side("getSystemWindowInsetLeft")?, side("getSystemWindowInsetTop")?, side("getSystemWindowInsetRight")?, side("getSystemWindowInsetBottom")?])
+        }
+    })
+}
+
+/// The networks that reach the internet, from ConnectivityManager: their kind, a name for
+/// people, and their interface (with the IPv4 one stacked on an IPv6-only mobile network).
+fn networks(app: &AndroidApp) -> Option<Vec<bg_ui::model::PlatformNet>> {
+    use bg_ui::model::{NetKind, PlatformNet};
+    use jni::objects::{JObjectArray, JString, JValue};
+    with_env(app, |env, activity| {
+        let name = env.new_string("connectivity").ok()?;
+        let cm = env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)]).ok()?.l().ok()?;
+        let all: JObjectArray = env.call_method(&cm, "getAllNetworks", "()[Landroid/net/Network;", &[]).ok()?.l().ok()?.into();
+        let mut out = Vec::new();
+        for i in 0..env.get_array_length(&all).ok()? {
+            let net = env.get_object_array_element(&all, i).ok()?;
+            let caps = env.call_method(&cm, "getNetworkCapabilities", "(Landroid/net/Network;)Landroid/net/NetworkCapabilities;", &[JValue::Object(&net)]).ok()?.l().ok()?;
+            let links = env.call_method(&cm, "getLinkProperties", "(Landroid/net/Network;)Landroid/net/LinkProperties;", &[JValue::Object(&net)]).ok()?.l().ok()?;
+            if caps.is_null() || links.is_null() {
+                continue;
+            }
+            let mut has = |method: &str, n: i32| env.call_method(&caps, method, "(I)Z", &[JValue::Int(n)]).ok().and_then(|v| v.z().ok()).unwrap_or(false);
+            // NET_CAPABILITY_INTERNET = 12; TRANSPORT_CELLULAR 0, WIFI 1, BLUETOOTH 2,
+            // ETHERNET 3, VPN 4, USB 8.
+            if !has("hasCapability", 12) {
+                continue;
+            }
+            let (kind, label) = if has("hasTransport", 4) {
+                (NetKind::UsbEthernet, "VPN")
+            } else if has("hasTransport", 0) {
+                (NetKind::Mobile, "Mobile data")
+            } else if has("hasTransport", 1) {
+                (NetKind::Wifi, "Wi-Fi")
+            } else if has("hasTransport", 2) {
+                (NetKind::UsbEthernet, "Bluetooth")
+            } else if has("hasTransport", 8) {
+                (NetKind::UsbEthernet, "USB")
+            } else {
+                (NetKind::UsbEthernet, "Ethernet")
+            };
+            let iface = env.call_method(&links, "getInterfaceName", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+            if iface.is_null() {
+                continue;
+            }
+            let iface: String = env.get_string(&JString::from(iface)).ok()?.into();
+            let base = iface.strip_prefix("v4-").unwrap_or(&iface).to_owned();
+            out.push(PlatformNet { label: label.to_owned(), kind, interfaces: vec![format!("v4-{base}"), base] });
+        }
+        Some(out)
+    })
+}
+
+/// Light or dark icons in the status and navigation bars. Android 11+ takes it from the
+/// window's insets controller; 8 to 10 from the light-bar flags on the window's view.
+fn bar_icons(app: &AndroidApp, dark: bool) -> Option<()> {
+    use jni::objects::JValue;
+    with_env(app, |env, activity| {
+        let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I").ok()?.i().ok()?;
+        let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[]).ok()?.l().ok()?;
+        if sdk >= 30 {
+            let bars = env.call_method(&window, "getInsetsController", "()Landroid/view/WindowInsetsController;", &[]).ok()?.l().ok()?;
+            if bars.is_null() {
+                return None;
+            }
+            // APPEARANCE_LIGHT_STATUS_BARS 8 | APPEARANCE_LIGHT_NAVIGATION_BARS 16.
+            let light = if dark { 0 } else { 8 | 16 };
+            env.call_method(&bars, "setSystemBarsAppearance", "(II)V", &[JValue::Int(light), JValue::Int(8 | 16)]).ok()?;
+        } else {
+            let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[]).ok()?.l().ok()?;
+            // SYSTEM_UI_FLAG_LIGHT_STATUS_BAR 0x2000 | SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR 0x10.
+            let now = env.call_method(&decor, "getSystemUiVisibility", "()I", &[]).ok()?.i().ok()?;
+            let flags = if dark { now & !(0x2000 | 0x10) } else { now | 0x2000 | 0x10 };
+            env.call_method(&decor, "setSystemUiVisibility", "(I)V", &[JValue::Int(flags)]).ok()?;
+        }
+        Some(())
+    })
+}
+
+/// The phone's "Remove animations" switch (Developer options / Accessibility), which sets
+/// Settings.Global.ANIMATOR_DURATION_SCALE to 0.
+fn animations_off(app: &AndroidApp) -> Option<bool> {
+    use jni::objects::JValue;
+    let scale = with_env(app, |env, activity| {
+        let resolver = env.call_method(activity, "getContentResolver", "()Landroid/content/ContentResolver;", &[]).ok()?.l().ok()?;
+        let key = env.new_string("animator_duration_scale").ok()?;
+        env.call_static_method("android/provider/Settings$Global", "getFloat", "(Landroid/content/ContentResolver;Ljava/lang/String;F)F", &[JValue::Object(&resolver), JValue::Object(&key), JValue::Float(1.0)]).ok()?.f().ok()
+    })?;
+    Some(scale == 0.0)
+}

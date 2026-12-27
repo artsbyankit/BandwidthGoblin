@@ -153,7 +153,7 @@ impl App {
     }
 
     /// The list area: a scrolling column of fixed-height rows.
-    fn list(&mut self, ui: &mut egui::Ui, area: Rect, gap: f32, mut rows: impl FnMut(&mut Self, &mut egui::Ui)) {
+    fn list(&mut self, ui: &mut egui::Ui, pal: &Pal, area: Rect, gap: f32, mut rows: impl FnMut(&mut Self, &mut egui::Ui)) {
         // No scroll bar is drawn: the list scrolls by wheel or trackpad, and its rows melting
         // away at the foot show there is more.
         // Under a sheet the wheel belongs to the sheet.
@@ -168,12 +168,11 @@ impl App {
             });
         });
         // The rows melt away into the page as they reach the footer, instead of being cut.
-        let bg = if ui.visuals().dark_mode { Pal::dark() } else { Pal::light() }.bg;
         let band = Rect::from_min_max(pos2(area.left() - 8.0, area.bottom() - 40.0), pos2(area.right() + 8.0, area.bottom()));
         let mut mesh = egui::Mesh::default();
         for (i, t) in [0.0f32, 0.35, 0.7, 1.0].into_iter().enumerate() {
             let y = band.top() + band.height() * t;
-            let color = bg.gamma_multiply(t * t * (3.0 - 2.0 * t));
+            let color = pal.bg.gamma_multiply(t * t * (3.0 - 2.0 * t));
             mesh.colored_vertex(pos2(band.left(), y), color);
             mesh.colored_vertex(pos2(band.right(), y), color);
             if i > 0 {
@@ -368,7 +367,7 @@ impl App {
             }
         }
         let finished = shown.iter().filter(|d| d.status == Status::Completed).count();
-        self.list(ui, area, 10.0, |app, ui| {
+        self.list(ui, pal, area, 10.0, |app, ui| {
             if finished > 0 {
                 let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
                 let p = ui.painter().clone();
@@ -1003,7 +1002,7 @@ impl App {
                 draw::text(&p, area.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, "Paste a link anywhere in this window to start one", 11.5, Weight::Medium, pal.muted);
             }
         }
-        self.list(ui, area, 10.0, |app, ui| {
+        self.list(ui, pal, area, 10.0, |app, ui| {
             // Headings come into focus when the list is swapped.
             let (_, arrived) = app.rise(app.list_at, 0.45, 0.0);
             for (title, pick, act) in &groups {

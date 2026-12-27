@@ -225,8 +225,9 @@ pub fn list_networks() -> Vec<Network> {
     let ports = hardware_port_names();
     #[cfg(target_os = "macos")]
     let usb = {
-        // Asked only where a port is a USB one: it is a long answer.
-        let any = if_addrs::get_if_addrs().unwrap_or_default().iter().any(|i| usable(&i.ip()) && ports.get(&i.name).is_some_and(|port| classify_interface(port) == NetworkKind::Usb));
+        // Asked only where a port is a USB one, or goes by a name that says nothing (a phone's
+        // port is called what the phone is, "Pixel 9a"): it is a long answer.
+        let any = if_addrs::get_if_addrs().unwrap_or_default().iter().any(|i| usable(&i.ip()) && ports.get(&i.name).is_some_and(|port| matches!(classify_interface(port), NetworkKind::Usb | NetworkKind::Other)));
         let out = any.then(|| std::process::Command::new("ioreg").args(["-r", "-c", "IOUSBHostDevice", "-l", "-w0"]).output().ok()).flatten();
         out.map(|out| crate::device::parse_ioreg(&String::from_utf8_lossy(&out.stdout))).unwrap_or_default()
     };
@@ -281,6 +282,8 @@ pub fn list_networks() -> Vec<Network> {
         let device = if kind == NetworkKind::Usb { crate::device::usb_device(&iface.name) } else { None };
         #[cfg(target_os = "macos")]
         let device = usb.get(&iface.name);
+        #[cfg(target_os = "macos")]
+        let kind = if device.is_some() && kind == NetworkKind::Other { NetworkKind::Usb } else { kind };
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
         let (kind, phone) = match device {
             Some(device) if kind == NetworkKind::Usb && device.is_lan_adapter() => (NetworkKind::Ethernet, Some("USB LAN adapter".to_string())),

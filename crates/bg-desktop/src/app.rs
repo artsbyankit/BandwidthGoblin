@@ -318,6 +318,9 @@ struct Dev {
     started: Instant,
 }
 
+/// The app's own page, which a double click on its logo opens.
+const REPO: &str = "https://github.com/artsbyankit/BandwidthGoblin";
+
 pub struct App {
     pub engine: Engine,
     pub settings: Settings,
@@ -465,10 +468,16 @@ pub struct App {
     card_allows: Option<usize>,
     pub actions: Vec<Action>,
     pub mark: egui::TextureHandle,
+    /// Where and when the logo was last clicked, and whether that opened About.
+    logo: Option<(Rect, f64, bool)>,
     dark_applied: Option<bool>,
     /// Light to dark and back: a picture of the window as it was, fading over the new look.
     fade: Fade,
     last_frame: Instant,
+    /// No graphics card (a virtual machine, say): the processor draws every frame.
+    no_card: bool,
+    /// Where the window is and how big, and since when.
+    place: ((Option<egui::Rect>, egui::Vec2), Instant),
     dev: Dev,
 }
 
@@ -659,9 +668,12 @@ impl App {
             card_allows: None,
             actions: Vec::new(),
             mark,
+            logo: None,
             dark_applied: None,
             fade: Fade::default(),
             last_frame: Instant::now(),
+            no_card: cc.wgpu_render_state.as_ref().is_some_and(|r| r.adapter.get_info().device_type == eframe::wgpu::DeviceType::Cpu),
+            place: ((None, egui::Vec2::ZERO), Instant::now()),
             dev: Dev {
                 unplug,
                 shot: crate::dev_var("BG_SHOT").map(PathBuf::from),
@@ -1898,6 +1910,9 @@ impl App {
             }
             if response.clicked() {
                 if i == last {
+                    if fold > 0.5 {
+                        self.logo_clicked(&response, true);
+                    }
                     self.actions.push(Action::Open(Sheet::About));
                 } else {
                     self.settings_page = i;
@@ -2237,10 +2252,32 @@ impl App {
         }
     }
 
+    /// The app's own logo was clicked. A second click on that spot, quick enough to be a double
+    /// click, opens the app's page: see [`Self::logo_twice`]. `opens`: one click opens About.
+    pub fn logo_clicked(&mut self, response: &egui::Response, opens: bool) {
+        if response.clicked() {
+            self.logo = Some((response.rect, self.now, opens));
+        }
+    }
+
+    /// Looked at apart from the logo itself, as the first click may already have put About over it.
+    fn logo_twice(&mut self, ctx: &egui::Context) {
+        let Some((rect, at, opens)) = self.logo else { return };
+        if self.now - at < 0.5 && ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary) && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))) {
+            self.logo = None;
+            ctx.open_url(egui::OpenUrl::new_tab(REPO));
+            if opens {
+                self.actions.push(Action::Open(Sheet::None));
+            }
+        }
+    }
+
     fn sheet_about(&mut self, ui: &mut egui::Ui, p: &Painter, pal: &Pal, r: Rect) {
         let mark = Rect::from_min_size(pos2(r.left(), r.top() + 2.0), vec2(26.0, 29.0));
         p.image(self.mark.id(), mark, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), pal.ink);
         draw::text(p, pos2(mark.right() + 10.0, r.top() + 9.0), Align2::LEFT_CENTER, "BandwidthGoblin", 17.0, Weight::Display, pal.ink);
+        let logo = hit(ui, mark, "about-logo", true).says("BandwidthGoblin on GitHub").on_hover_text("Double-click to open it on GitHub");
+        self.logo_clicked(&logo, false);
         let version = format!("Version {} · free and open source (MIT)", env!("CARGO_PKG_VERSION"));
         draw::text(p, pos2(mark.right() + 10.0, r.top() + 28.0), Align2::LEFT_CENTER, &version, 11.5, Weight::Medium, pal.muted);
 
@@ -2398,11 +2435,20 @@ impl eframe::App for App {
 
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
-        let fps = if self.settings.performance { 30.0 } else { self.settings.fps.clamp(30, 240) as f64 };
+        let fps = if self.settings.performance || self.no_card { 30.0 } else { self.settings.fps.clamp(30, 240) as f64 };
         let budget = Duration::from_secs_f64(1.0 / fps);
         // A hard cap: frames asked for early (mouse movement, say) wait their turn.
         let since = self.last_frame.elapsed();
-        if since + Duration::from_micros(700) < budget && !cfg!(test) {
+        // Not while the window is dragged or pulled by an edge: that happens on this same thread,
+        // so it would trail behind the mouse. (Each change of size draws twice, the second time
+        // with nothing changed: so for a moment after, too.)
+        // Wayland tells no window where it is, only how big.
+        let place = ctx.input(|i| (i.viewport().outer_rect, i.viewport_rect().size()));
+        if place != self.place.0 {
+            self.place = (place, Instant::now());
+        }
+        let dragged = self.place.1.elapsed() < Duration::from_millis(250);
+        if since + Duration::from_micros(700) < budget && !cfg!(test) && !dragged {
             std::thread::sleep(budget - since - Duration::from_micros(500));
         }
         self.last_frame = Instant::now();
@@ -2457,7 +2503,12 @@ impl eframe::App for App {
             visuals.override_text_color = Some(pal.ink);
             visuals.panel_fill = pal.bg;
             visuals.selection.bg_fill = theme::WEB.gamma_multiply(0.35);
-            ctx.set_visuals(visuals);
+            // For both of the toolkit's own themes: it picks one by the system's, which is not
+            // always the one worn here, and it can change at any time.
+            for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                ctx.set_visuals_of(theme, visuals.clone());
+            }
+            *root.visuals_mut() = visuals;
         }
         // A hold whose control went away while it was pressed.
         if ctx.input(|i| !i.pointer.primary_down() && !i.pointer.any_released()) {
@@ -2507,6 +2558,7 @@ impl eframe::App for App {
             }
         }
         let mut moving = false;
+        self.logo_twice(&ctx);
         self.intro_tick();
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg)).show(root, |ui| {
@@ -2995,6 +3047,64 @@ mod tests {
             screens.insert(format!("{} {} {}", app.sheet as u8, app.page.is_some(), app.settings_page));
         }
         turn.store(frames, Ordering::Relaxed);
+
+        // The app keeps to its own theme whatever the system's is, also when that changes while it
+        // is open: what the toolkit colours by itself, and where the list melts into the page.
+        (app.sheet, app.page) = (Sheet::None, None);
+        let mut time = frames as f64 / 30.0;
+        for detailed in [false, true] {
+            for (own, system) in [("light", egui::Theme::Light), ("light", egui::Theme::Dark), ("dark", egui::Theme::Dark), ("dark", egui::Theme::Light), ("light", egui::Theme::Dark), ("system", egui::Theme::Light), ("system", egui::Theme::Dark), ("system", egui::Theme::Light)] {
+                app.settings.detailed = detailed;
+                app.settings.theme = own.into();
+                let dark = own == "dark" || own == "system" && system == egui::Theme::Dark;
+                let mut feet = Vec::new();
+                for _ in 0..30 {
+                    time += 1.0 / 30.0;
+                    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 720.0))), time: Some(time), focused: true, system_theme: Some(system), ..Default::default() };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        eframe::App::logic(&mut app, &ctx, &mut frame);
+                        eframe::App::ui(&mut app, ui, &mut frame);
+                    });
+                    out.textures_delta.clear();
+                    // The list's foot: four rows of two corners.
+                    feet = out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Mesh(m) if m.vertices.len() == 8 && m.indices.len() == 18 => Some(m.vertices[7].color), _ => None }).collect();
+                }
+                assert_eq!(ctx.global_style().visuals.dark_mode, dark, "the app on {own}, the system on {system:?}");
+                assert_eq!(feet, [if dark { Pal::dark() } else { Pal::light() }.bg], "the app on {own}, the system on {system:?}");
+            }
+        }
+        // The logo: one click opens About, as ever; two open the app's page and leave the window
+        // as it was, not maximised by its title bar. The same on the logo in About.
+        let mut click = |app: &mut App, at: Pos2, times: usize| {
+            let (mut pages, mut asked) = (Vec::new(), Vec::new());
+            // (A pause first, so that it is no part of an earlier double click.)
+            for n in 0..40 {
+                time += 1.0 / 30.0;
+                let button = |pressed| vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
+                let events = if n >= 20 && n < 20 + times * 4 { match n % 4 { 0 => button(true), 1 => button(false), _ => Vec::new() } } else { Vec::new() };
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 720.0))), time: Some(time), focused: true, events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    eframe::App::logic(app, &ctx, &mut frame);
+                    eframe::App::ui(app, ui, &mut frame);
+                });
+                out.textures_delta.clear();
+                pages.extend(out.platform_output.commands.iter().filter_map(|c| match c { egui::OutputCommand::OpenUrl(to) => Some(to.url.clone()), _ => None }));
+                asked.extend(out.viewport_output.values().flat_map(|v| v.commands.clone()).filter(|c| matches!(c, egui::ViewportCommand::Maximized(_))));
+            }
+            assert!(asked.is_empty(), "{asked:?}");
+            pages
+        };
+        let logo = pos2(if cfg!(target_os = "macos") { 103.0 } else { 29.0 }, BAR_Y);
+        assert!(click(&mut app, logo, 1).is_empty() && app.sheet == Sheet::About);
+        (app.sheet, app.logo) = (Sheet::None, None);
+        assert_eq!(click(&mut app, logo, 2), [REPO]);
+        assert!(app.sheet == Sheet::None);
+        app.sheet = Sheet::About;
+        let shell = { click(&mut app, pos2(1.0, 719.0), 0); app.sheet_shell };
+        let logo = Rect::from_center_size(pos2(550.0, 360.0), shell).min + vec2(36.0, 38.0);
+        assert!(click(&mut app, logo, 1).is_empty() && app.sheet == Sheet::About);
+        assert_eq!(click(&mut app, logo, 2), [REPO]);
+        assert!(app.sheet == Sheet::About);
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
         times.sort();

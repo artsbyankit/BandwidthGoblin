@@ -97,7 +97,12 @@ impl Brand {
     }
 
     pub fn width(self, p: &Painter, size: f32) -> f32 {
-        draw::measure(p, self.name(), size, Weight::Semi, -0.2).x
+        let measure = |s: &str| draw::measure(p, s, size, Weight::Semi, -0.2).x;
+        match self {
+            // As it is written: letter by letter.
+            Brand::Instagram => self.name().chars().map(|c| measure(c.encode_utf8(&mut [0; 4]))).sum(),
+            _ => measure(self.name()),
+        }
     }
 
     /// Writes the name with its left edge at `pos`, centred on its height.

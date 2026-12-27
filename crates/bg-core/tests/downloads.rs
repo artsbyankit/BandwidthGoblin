@@ -579,6 +579,30 @@ fn a_network_connected_during_a_download_joins_it() {
     assert!(brought(&f.engine, id, &names[1]) > 2 * MIB as u64, "{:?}", view.by_network);
 }
 
+/// One that is connected but leads nowhere yet (a phone whose hotspot isn't on, say) is said to be
+/// stuck, and joins the same download once it works.
+#[test]
+fn a_network_that_leads_nowhere_at_first_joins_once_it_works() {
+    let server = Server::start(64 * MIB);
+    server.behaviour.throttle.store(300_000, Ordering::Relaxed);
+    let f = fixture();
+    let [one, two] = <[Network; 2]>::try_from(two_networks()).unwrap();
+    let late = two.id.clone();
+    let stuck = |f: &Fixture| f.engine.networks().into_iter().map(|n| n.stuck).collect::<Vec<_>>();
+    f.engine.set_networks(vec![one.clone()]);
+    let id = f.engine.add(&server.url("a.bin")).unwrap();
+    wait_for(&f.engine, id, 20, "a start", |v| v.downloaded_bytes > MIB as u64);
+    // From an IPv6 address there is no way to the server's IPv4 one.
+    f.engine.set_networks(vec![one.clone(), Network { address: std::net::Ipv6Addr::LOCALHOST.into(), ..two.clone() }]);
+    wait_for(&f.engine, id, 20, "it to be stuck", |_| stuck(&f) == [false, true]);
+    assert_eq!(brought(&f.engine, id, &late), 0);
+    f.engine.set_networks(vec![one, two]);
+    wait_for(&f.engine, id, 20, "it to join", |_| brought(&f.engine, id, &late) > MIB as u64);
+    assert_eq!(stuck(&f), [false, false]);
+    let view = wait_for(&f.engine, id, 60, "completion", |v| v.status == Status::Completed);
+    assert_eq!(sha_of(&view.path), server.sha());
+}
+
 /// Connected while the server is still being asked about the file, it isn't taken for one that
 /// had nothing to offer.
 #[test]

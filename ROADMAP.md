@@ -26,7 +26,7 @@ Written 22 December 2026, updated 27 December for version 2.0. What works today 
 | 6 | 2.5 | More control over downloads and networks |
 | 7 | 2.6 | Look, motion and access for everyone |
 | 8 | 3.0 | Ready to recommend to anyone |
-| 9 | later | Android, Usenet and other big pieces |
+| 9 | later | Usenet and other big pieces (Android came in 2.1) |
 
 ## Step 1: prove what is already built (2.0)
 
@@ -157,7 +157,7 @@ Things already seen or strongly suspected.
 
 ## Step 9: later, each a project of its own
 
-- **9.1 Android (L).** The engine was kept apart from the window for this. Wi-Fi and mobile data at the same time is where a phone gains most. Needs a new touch layout, background downloads within Android's rules, and sharing a link to the app. Google Play may not accept YouTube downloads; F-Droid or a direct file would.
+- **9.1 Android.** Came in 2.1, as a file to install yourself. An extension for Firefox on Android, "Send to BandwidthGoblin", is coming soon. Still to do: other phones and real tablets by hand, F-Droid, and screen readers. Google Play may not accept YouTube downloads.
 - **9.2 iPhone (L).** Apple's rules on background work and on YouTube make this doubtful. Look into it before promising anything.
 - **9.3 Usenet (L).** The Electron edition has it. Only if people ask.
 - **9.4 Steer it from a phone (L).** See and add downloads on the computer from a page on the home network, off by default and with a code.

@@ -39,7 +39,8 @@ echo "Built $app"
 
 if [ "${1:-}" = "--dmg" ]; then
   case $target in aarch64*) arch=apple-silicon ;; *) arch=intel ;; esac
-  dmg="target/BandwidthGoblin-$version-mac-$arch.dmg"
+  # (No version in the name: links to the latest release then never change.)
+  dmg="target/BandwidthGoblin-mac-$arch.dmg"
   room=$(mktemp -d)
   cp -R "$app" "$room/"
   ln -s /Applications "$room/Applications"

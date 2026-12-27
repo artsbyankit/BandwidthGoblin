@@ -14,6 +14,7 @@ It is in one folder:
 - Mac: `~/Library/Application Support/BandwidthGoblin Rust`
 - Windows: `%APPDATA%\BandwidthGoblin Rust`
 - Linux: `~/.local/share/bandwidthgoblin-rust`
+- Android: in the app's own storage, which other apps can't read. It stays out of Android's backups and transfers to another phone.
 
 **To delete it**, open About and credits and choose **Erase my data**. Finished downloads stay where you saved them. Deleting the folder while the app is closed takes away the same, except two things: unfinished downloads (their names end in `.bgpart`) stay in your download folder, and the setting to open torrent files with the app stays with your system.
 
@@ -27,6 +28,10 @@ With several networks in use, each site can see the address of each of them.
 **If you use a VPN** that carries all your traffic, downloads go through it alone and your other networks are left out until you turn it off. If the VPN drops, downloads go on over your own networks, and sites then see your own address. A VPN that only leads to some places (a company's network, Tailscale) isn't used. On Mac and Linux, neither is an old L2TP one.
 
 It doesn't look for updates and sends no crash reports.
+
+## What the Android app may do
+
+It asks for the internet, for seeing which networks are there, for notifications, and for staying awake while something downloads. It may ask once to run without battery limits, so a long download isn't stopped; you can say no. It doesn't ask for your location, contacts, camera, microphone or photos. Uninstalling it deletes its list and settings; finished downloads stay.
 
 ## The clipboard
 

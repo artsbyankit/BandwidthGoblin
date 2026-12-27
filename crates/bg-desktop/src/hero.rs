@@ -143,7 +143,9 @@ impl App {
         let brand = if seg_left - (x + 24.0) > draw::measure(p, full, 14.0, Weight::Medium, 0.0).x + 20.0 { full } else { "BG" };
         // It rolls over when the room changes, instead of being swapped.
         let name = self.word(p, "brand-name", brand, x + 24.0, 0.0, cy, 14.0, Weight::Medium, 0.0, pal.ink);
-        if hit(ui, mark.union(name), "brand", live).says("About and credits").on_hover_text("About and credits").clicked() {
+        let logo = hit(ui, mark.union(name), "brand", live).says("About and credits").on_hover_text("About and credits");
+        self.logo_clicked(&logo, true);
+        if logo.clicked() {
             self.actions.push(Action::Open(Sheet::About));
         }
         let secs = if self.motion() { 0.28 } else { 0.0 };
@@ -300,7 +302,7 @@ impl App {
                 .enumerate()
                 .map(|(slot, (i, n))| {
                     let live = n.speed > 1.0 && running;
-                    (cx - span / 2.0 + w * (slot as f32 + 0.5), crate::app::net_color(*i), live, self.network_icon(n), fmt::speed(n.speed), self.network_name(n), n.network.id.clone(), n.speed)
+                    (cx - span / 2.0 + w * (slot as f32 + 0.5), crate::app::net_color(*i), live, self.network_icon(n), net_speed(n), self.network_name(n), n.network.id.clone(), n.speed)
                 })
                 .collect();
             let mut growing = false;
@@ -498,9 +500,9 @@ impl App {
                 let (speed, share) = if !n.selected {
                     ("Off".to_owned(), "–".to_owned())
                 } else if total_speed > 1.0 {
-                    (fmt::speed(n.speed), format!("{:.0}%", n.speed / total_speed * 100.0))
+                    (net_speed(n), format!("{:.0}%", n.speed / total_speed * 100.0))
                 } else {
-                    (fmt::speed(n.speed), "–".to_owned())
+                    (net_speed(n), "–".to_owned())
                 };
                 draw::text(p, pos2(row.right() - 90.0, cy), Align2::RIGHT_CENTER, &speed, 12.5, Weight::Medium, ink);
                 draw::text(p, pos2(row.right() - 40.0, cy), Align2::RIGHT_CENTER, &share, 11.5, Weight::Medium, pal.muted);
@@ -707,4 +709,9 @@ impl App {
         p.circle_filled(tip, 4.0, ink);
         (average as f64, peak as f64)
     }
+}
+
+/// A network's speed, or that nothing comes through it: "0 KB/s" would look like a slow one.
+fn net_speed(n: &bandwidthgoblin_core::engine::NetworkView) -> String {
+    if n.stuck && n.speed <= 1.0 { "No answer".to_owned() } else { fmt::speed(n.speed) }
 }

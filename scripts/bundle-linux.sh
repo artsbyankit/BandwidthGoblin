@@ -1,14 +1,15 @@
 #!/bin/sh
-# Builds target/bandwidthgoblin-<version>-linux-<arch>.tar.gz (and a .deb where dpkg-deb is there): the app, its menu entry and icon,
+# Builds target/BandwidthGoblin-linux-<arch>.tar.gz (and a .deb where dpkg-deb is there): the app, its menu entry and icon,
 # laid out so that unpacking it over ~/.local installs it for you alone:
-#   tar xzf bandwidthgoblin-*.tar.gz -C ~/.local --strip-components=1
+#   tar xzf BandwidthGoblin-linux-*.tar.gz -C ~/.local --strip-components=1
 set -eu
 cd "$(dirname "$0")/.."
 # The font library is looked up when the app runs, so its development package isn't needed.
 export RUST_FONTCONFIG_DLOPEN=1
 cargo build --release -p bandwidthgoblin
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-name="bandwidthgoblin-$version-linux-$(uname -m)"
+# No version in the names: links to the latest release then never change.
+name="BandwidthGoblin-linux-$(uname -m)"
 dir="target/$name"
 rm -rf "$dir"
 mkdir -p "$dir/bin" "$dir/share/applications" "$dir/share/icons/hicolor/512x512/apps" "$dir/share/doc/bandwidthgoblin"
@@ -52,6 +53,6 @@ Priority: optional
 Description: Download manager that uses every network at once
  Based on Plexo by Anmol Kapil (MIT).
 CONTROL
-  dpkg-deb --root-owner-group --build "$root" "target/bandwidthgoblin_${version}_$arch.deb"
-  echo "Built target/bandwidthgoblin_${version}_$arch.deb"
+  dpkg-deb --root-owner-group --build "$root" "target/BandwidthGoblin-linux-$arch.deb"
+  echo "Built target/BandwidthGoblin-linux-$arch.deb"
 fi

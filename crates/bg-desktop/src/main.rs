@@ -84,11 +84,18 @@ fn main() -> eframe::Result {
     if cfg!(target_os = "macos") {
         return start(eframe::NativeOptions { viewport, ..Default::default() });
     }
-    // The best graphics card first, through DirectX 12 or Vulkan (or OpenGL, or the processor,
-    // where there is neither). If its driver fails to start, once more with OpenGL alone.
-    let mut result = start(graphics(viewport.clone(), None));
-    if matches!(result, Err(eframe::Error::Wgpu(_))) {
-        result = start(graphics(viewport, Some(eframe::wgpu::Backends::GL)));
+    // The best graphics card, through DirectX 12 or Vulkan (or OpenGL, or the processor, where
+    // there is neither). If its driver fails to start, once more with OpenGL alone. On Windows a
+    // card with DirectX 12 comes before all that: loading the others as well costs memory.
+    use eframe::wgpu::Backends;
+    let mut result = Err(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::CustomNativeAdapterSelectionError(String::new())));
+    for only in [Some(Backends::DX12), None, Some(Backends::GL)] {
+        if only == Some(Backends::DX12) && (!cfg!(windows) || std::env::var_os("WGPU_BACKEND").is_some()) {
+            continue;
+        }
+        if matches!(result, Err(eframe::Error::Wgpu(_))) {
+            result = start(graphics(viewport.clone(), only));
+        }
     }
     if let Err(why) = &result {
         // Without a console, nothing else would say why no window came up.
@@ -102,7 +109,23 @@ fn main() -> eframe::Result {
 fn graphics(viewport: egui::ViewportBuilder, only: Option<eframe::wgpu::Backends>) -> eframe::NativeOptions {
     use eframe::egui_wgpu::WgpuSetup;
     let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    if cfg!(windows) {
+        // Windows moves and resizes the window on the thread that draws: waiting for the screen
+        // there makes it trail behind the mouse. (The app keeps to its own number of frames.)
+        options.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
+    }
     if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        if cfg!(windows) {
+            setup.native_adapter_selector = Some(std::sync::Arc::new(move |all, surface| {
+                all.iter()
+                    .filter(|adapter| surface.is_none_or(|surface| adapter.is_surface_supported(surface)))
+                    // (Windows' stand-in for a card comes only after real ones by any other way.)
+                    .filter(|adapter| only != Some(eframe::wgpu::Backends::DX12) || adapter.get_info().device_type != eframe::wgpu::DeviceType::Cpu)
+                    .min_by_key(|adapter| card_rank(&adapter.get_info()))
+                    .cloned()
+                    .ok_or_else(|| "no graphics card can draw here".to_owned())
+            }));
+        }
         if let Some(backends) = only {
             setup.instance_descriptor.backends = backends;
         }
@@ -114,6 +137,25 @@ fn graphics(viewport: egui::ViewportBuilder, only: Option<eframe::wgpu::Backends
         });
     }
     options
+}
+
+/// The fastest card first, and on it DirectX 12: with Vulkan, each step of resizing a window took
+/// several times as long.
+fn card_rank(card: &eframe::wgpu::AdapterInfo) -> (u8, u8) {
+    use eframe::wgpu::{Backend, DeviceType};
+    let kind = match card.device_type {
+        DeviceType::DiscreteGpu => 0,
+        DeviceType::IntegratedGpu => 1,
+        DeviceType::Other => 2,
+        DeviceType::VirtualGpu => 3,
+        DeviceType::Cpu => 4,
+    };
+    let route = match card.backend {
+        Backend::Dx12 => 0,
+        Backend::Vulkan => 1,
+        _ => 2,
+    };
+    (kind, route)
 }
 
 /// A developer's test switch, set as an environment variable. Only builds made for testing look

@@ -1,0 +1,7 @@
+# Android 15+ phones (Pixel 9a included) can use 16 KB memory pages; the library must be
+# aligned for them. NDK r27 still links for 4 KB unless told.
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

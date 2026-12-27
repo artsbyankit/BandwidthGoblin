@@ -15,6 +15,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo test --workspace --no-fail-fast
+  # The Android app: its tests run on the computer, and its code is checked for the phone.
+  android:
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: android } }
+    env: { RUST_FONTCONFIG_DLOPEN: "1" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo test --workspace --no-fail-fast
+      - run: rustup target add aarch64-linux-android
+      - run: |
+          tools="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$tools/aarch64-linux-android26-clang" AR_aarch64_linux_android="$tools/llvm-ar"
+          cargo check -p bg-android --target aarch64-linux-android
   # Stops at a library with a known security hole.
   libraries:
     runs-on: ubuntu-latest
@@ -23,4 +36,7 @@ jobs:
       - run: cargo install cargo-audit --locked
       # 0293 (ringbuf, in the torrent library) needs stored items that can crash while being cleaned
       # up. Only plain bytes are stored there. Goes once librqbit-utp takes ringbuf 0.5.2 or newer.
-      - run: cargo audit --ignore RUSTSEC-2026-0293
+      # 0724 (zbus, screen readers on Linux): another program on the same computer could cut the app
+      # off from the desktop's message bus. Goes once egui's accesskit takes zbus 6.9 or newer.
+      - run: cargo audit --ignore RUSTSEC-2026-0293 --ignore RUSTSEC-2026-0724
+      - run: cargo audit --ignore RUSTSEC-2026-0293 --ignore RUSTSEC-2026-0724 --file android/Cargo.lock

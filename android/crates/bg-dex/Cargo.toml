@@ -1,0 +1,11 @@
+[package]
+name = "bg-dex"
+description = "Writes the Android app's classes.dex (two tiny classes) from Rust, so there is no Java source."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "bg-dex"
+path = "src/main.rs"

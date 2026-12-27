@@ -1,5 +1,47 @@
 # What changed
 
+## 2.1.0
+
+BandwidthGoblin comes to Android, and the window on Windows no longer lags. Your list and settings
+are kept.
+
+### New: the Android app
+
+- The same engine as on the computer, over Wi-Fi, mobile data and a USB network adapter at once.
+- Direct links, YouTube (video, only the sound, subtitles built in), torrents and public posts.
+- Downloads carry on with the screen off, wait while there is no internet and go on after it.
+- Share a link from any app to BandwidthGoblin, or tap a magnet link.
+- A data limit for each network, light and dark, phones and tablets.
+- For Android 8 or newer on 64-bit phones. It has been tried on one phone, a Pixel 9a.
+- Coming soon: "Send to BandwidthGoblin", an extension for Firefox on Android that hands pages and
+  files to the app.
+
+### Tested on Mac, Windows, Ubuntu and Android
+
+- An Intel Mac, a PC with Windows 11 and a Pixel 9a, all with this version, and a PC with Ubuntu with
+  2.0.1. The automatic tests run on Mac, Windows and Ubuntu with every change.
+
+### Downloads for each system
+
+- The page has a link for Android, Mac, Windows and Linux that always gets the latest version, and
+  the file names no longer carry the version.
+- `SHA256SUMS.txt` has a checksum for every file, the Android one too.
+
+### On the computer
+
+- The window follows the mouse smoothly while it is dragged or pulled by an edge. This was worst on
+  Windows, where it now also draws with DirectX 12 first and takes about 40 MB less memory. Without
+  a card for that it takes the best other way there is, down to the processor.
+- On a computer without a graphics card (a virtual machine, say) the app draws 30 frames a second
+  at most, to leave the processor for the rest.
+- A network that is connected but brings nothing (a phone whose hotspot isn't working, say) now says
+  "No answer" instead of "0 KB/s". It keeps being tried, and joins the download once it works.
+- With the app on Light and the system on dark (or the other way round), the foot of the list and
+  some buttons took the wrong colours: a black band under a white list. The app now keeps to its own
+  theme everywhere.
+- A double click on the logo opens BandwidthGoblin's page on GitHub. One click still opens About.
+- macOS: an Android phone that shares its internet by cable has a phone's icon, not a computer's.
+
 ## 2.0.1
 
 A release of fixes, after ten rounds of tests: an internet outage, damaged lists, full disks, a

@@ -1,6 +1,6 @@
 # What works, and what is in progress
 
-As of version 2.0.1. "Works" means it was run for real on a Mac, not only in the automatic tests.
+As of version 2.1.0. "Works" means it was run for real on a Mac, not only in the automatic tests. Android has its own table at the end.
 
 What comes next is in the [plan](ROADMAP.md).
 
@@ -61,6 +61,22 @@ If you try something marked 🟡, please [say how it went](https://github.com/ar
 | --- | --- | --- |
 | Mac, Intel | ✅ | the version used every day |
 | Mac, Apple silicon | 🟡 | same code, not tried on one |
-| Windows 10 and 11 | 🟡 | builds and passes its tests; not tried by hand |
-| Linux | 🟡 | tried on Ubuntu with GNOME, and briefly on Sway, Hyprland, labwc and Openbox |
-| Android, iPhone | ❌ | not built |
+| Windows 11 | ✅ | tested on one PC: a file over 5 GB, a torrent, YouTube, Ethernet and an iPhone on one download |
+| Windows 10 | 🟡 | same app, not tried on one |
+| Ubuntu | ✅ | tested on one PC with version 2.0.1; what is new in 2.1.0 not yet |
+| Other Linux systems | 🟡 | a short look on Sway, Hyprland, labwc and Openbox |
+| Android | ✅ | tested on one phone, a Pixel 9a with Android 16 |
+| Older Android (8 to 15), other phones | 🟡 | not tried |
+| iPhone | ❌ | not built |
+
+| Android | | |
+| --- | --- | --- |
+| Direct links, YouTube, torrents | ✅ | torrents aren't shared on after they finish |
+| Wi-Fi and mobile data on one download, a data limit for each | ✅ | |
+| Downloads with the screen off; waiting for the internet and going on | ✅ | |
+| Links shared from other apps, magnet links, notifications | ✅ | |
+| Light and dark, sideways, large text | ✅ | |
+| Public posts on X, Facebook, Reddit and Pinterest; Dailymotion, Twitch, TikTok | 🟡 | same engine as on the computer, not tried on the phone |
+| Tablets and folding phones | 🟡 | only in simulated sizes |
+| Extension for Firefox on Android | 🟡 | coming soon |
+| Phones with a 32-bit processor | ❌ | not built |

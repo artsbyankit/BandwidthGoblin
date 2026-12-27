@@ -1,0 +1,113 @@
+[package]
+name = "bg-android"
+description = "BandwidthGoblin for Android: the app's entry point (NativeActivity), all Rust."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+# The Android app loads this as libbg_android.so from a plain NativeActivity: no Java or Kotlin.
+crate-type = ["cdylib"]
+
+[dependencies]
+bg-ui = { path = "../bg-ui" }
+log = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies.bg-engine]
+path = "../bg-engine"
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { workspace = true, features = ["android-native-activity"] }
+# The same versions eframe 0.38 uses underneath; named here to read the phone's settings.
+winit = { version = "0.30", features = ["android-native-activity"] }
+ndk = "0.9"
+jni = "0.21"
+android_logger = "0.15"
+
+# Packaging with `cargo apk build` (cargo-apk). The manifest below becomes AndroidManifest.xml.
+[package.metadata.android]
+package = "io.github.artsbyankit.bandwidthgoblin"
+apk_name = "BandwidthGoblin"
+build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
+# Launcher icon (adaptive on Android 8+, plain PNGs below that).
+resources = "res"
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 35
+
+[package.metadata.android.application]
+label = "BandwidthGoblin"
+icon = "@mipmap/ic_launcher"
+# res/values(-night)/themes.xml: no title bar, and the window starts white or black to match
+# the phone's theme, so there is no flash before the first frame.
+theme = "@style/Goblin"
+# classes.dex holds two tiny classes written by crates/bg-dex (from Rust, no Java source):
+# Main (the NativeActivity that passes new intents on) and Service (keeps downloads going).
+# scripts/apk.sh adds the dex and the <service> element.
+has_code = true
+
+[package.metadata.android.application.activity]
+name = "io.github.artsbyankit.bandwidthgoblin.Main"
+# Handled in place: folding, multi-window, keyboards, text size and language don't restart it.
+config_changes = "orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
+launch_mode = "singleTask"
+orientation = "unspecified"
+
+# "Share" from another app (a link, or text with links in it) and magnet links open the app.
+# (cargo-apk adds the launcher's MAIN filter itself.)
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.SEND"]
+categories = ["android.intent.category.DEFAULT"]
+[[package.metadata.android.application.activity.intent_filter.data]]
+mime_type = "text/plain"
+
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.VIEW"]
+categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"]
+[[package.metadata.android.application.activity.intent_filter.data]]
+scheme = "magnet"
+
+# The Firefox extension hands a download over as bandwidthgoblin://add?url=<link>.
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.VIEW"]
+categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"]
+[[package.metadata.android.application.activity.intent_filter.data]]
+scheme = "bandwidthgoblin"
+host = "add"
+
+# Only what is needed. Later perhaps: CHANGE_NETWORK_STATE (requestNetwork for mobile data
+# while Wi-Fi is on).
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.ACCESS_NETWORK_STATE"
+
+# Downloads carry on with the screen off: a foreground service of the data-sync kind, its
+# notification, and the processor and Wi-Fi kept awake only while something downloads.
+[[package.metadata.android.uses_permission]]
+name = "android.permission.FOREGROUND_SERVICE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.FOREGROUND_SERVICE_DATA_SYNC"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.POST_NOTIFICATIONS"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.WAKE_LOCK"
+
+# Asking (once) to run without battery restrictions, so the phone's optimiser doesn't stop a
+# long download.
+[[package.metadata.android.uses_permission]]
+name = "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+
+# Writing to the shared Download/Movies/Music folders by path on Android 8 and 9 (10 uses the
+# app's own folders; 11 and later need no permission for the app's own files there).
+[[package.metadata.android.uses_permission]]
+name = "android.permission.WRITE_EXTERNAL_STORAGE"
+max_sdk_version = 28
+
+# Release signing: add [package.metadata.android.signing.release] once there is a release key
+# (never commit the key). Debug builds use cargo-apk's own debug key.

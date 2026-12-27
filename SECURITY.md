@@ -14,7 +14,9 @@ What the app does to keep you safe:
 - The libraries inside are checked for known security holes with every change to the code.
 - It has no account, and it never reads your browser's cookies or passwords.
 
-What it doesn't have yet: a paid signing certificate, so your system can't confirm who made it. Get it
+The Android app is signed with one lasting key: Android refuses an update from anyone else.
+
+What it doesn't have yet: a paid signing certificate for Mac and Windows, so those can't confirm who made it. Get it
 only from this page, and compare a file with SHA256SUMS.txt in its release if you want to be sure.
 
 What it can't do: tell whether a file you chose is safe. Open only files from sources you trust.

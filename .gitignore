@@ -1,3 +1,6 @@
 /target
 *.bgpart
 /.claude
+/android/target
+*.jks
+*.keystore

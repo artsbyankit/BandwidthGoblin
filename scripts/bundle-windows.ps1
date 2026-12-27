@@ -1,4 +1,4 @@
-# Builds target\BandwidthGoblin-<version>-windows-<arch>.zip: the app and its icon.
+# Builds target\BandwidthGoblin-windows-<arch>.zip (no version in the name: links to the latest release then never change): the app and its icon.
 # It is not signed: Windows SmartScreen will warn about it on other computers.
 # Run it from anywhere: powershell -ExecutionPolicy Bypass -File scripts\bundle-windows.ps1
 $ErrorActionPreference = "Stop"
@@ -11,12 +11,11 @@ $env:AWS_LC_SYS_PREBUILT_NASM = "1"
 # that name put beside the app.
 cargo rustc --release -p bandwidthgoblin -- -C link-arg=/DEPENDENTLOADFLAG:0x800
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
 # Cargo may be set up to build somewhere other than target\.
 $built = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
 $folder = "target\BandwidthGoblin"
-$zip = "target\BandwidthGoblin-$version-windows-$arch.zip"
+$zip = "target\BandwidthGoblin-windows-$arch.zip"
 if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
 if (Test-Path $zip) { Remove-Item -Force $zip }
 New-Item -ItemType Directory -Force $folder | Out-Null

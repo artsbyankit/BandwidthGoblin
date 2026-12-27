@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "2.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# The same egui as the desktop app (crates/bg-desktop), so screens can be shared.
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "system_fonts"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+# A phone app should not abort silently on a bug in a dependency's panic path; unwinding keeps
+# the logcat message readable.
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 2
