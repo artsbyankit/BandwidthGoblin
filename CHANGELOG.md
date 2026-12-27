@@ -27,20 +27,24 @@ are kept.
   the file names no longer carry the version.
 - `SHA256SUMS.txt` has a checksum for every file, the Android one too.
 
-### On the computer
+### Fixed
 
-- The window follows the mouse smoothly while it is dragged or pulled by an edge. This was worst on
-  Windows, where it now also draws with DirectX 12 first and takes about 40 MB less memory. Without
-  a card for that it takes the best other way there is, down to the processor.
+- **Windows: the window lagged** while it was dragged or pulled by an edge. It now follows the mouse
+  about 125 times a second on a 200 Hz screen, where it managed 28.
+- **A black band under the white list**, and buttons without their outline, with the app on Light and the
+  system on dark (or the other way round). The app now keeps to its own theme everywhere.
+- **"0 KB/s" for a network that brings nothing** (a phone whose hotspot isn't working, say). It now says
+  "No answer", keeps being tried, and joins the download once it works.
+- macOS: an Android phone that shares its internet by cable showed as a computer, not as a phone.
+- The space after "Instagram" in the list was missing.
+
+### Changed
+
+- Windows draws with DirectX 12 first and takes about 40 MB less memory. Without a card for that it
+  takes the best other way there is, down to the processor.
 - On a computer without a graphics card (a virtual machine, say) the app draws 30 frames a second
   at most, to leave the processor for the rest.
-- A network that is connected but brings nothing (a phone whose hotspot isn't working, say) now says
-  "No answer" instead of "0 KB/s". It keeps being tried, and joins the download once it works.
-- With the app on Light and the system on dark (or the other way round), the foot of the list and
-  some buttons took the wrong colours: a black band under a white list. The app now keeps to its own
-  theme everywhere.
 - A double click on the logo opens BandwidthGoblin's page on GitHub. One click still opens About.
-- macOS: an Android phone that shares its internet by cable has a phone's icon, not a computer's.
 
 ## 2.0.1
 
