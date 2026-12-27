@@ -1,27 +1,45 @@
-# Privacy policy: Download with BandwidthGoblin browser extension
+# Privacy
 
-Last updated: December 21, 2026
+BandwidthGoblin has no accounts, no ads, no tracking and no servers of its own. Nothing about you or your downloads is sent to the people who make it.
 
-The Download with BandwidthGoblin extension connects your browser to the BandwidthGoblin desktop app on your computer.
+## What it keeps, on your computer only
 
-## Information the extension handles
+- Your download list: the links, file names, where they were saved and how far each one got.
+- Your settings, the names you gave your networks, and how much data each network used this month.
+- While a torrent is unfinished, a copy of its torrent file.
+- If you chose to open torrent files with the app, a note of that with your system (on Windows and Linux; "Erase my data" takes it away).
 
-The extension reads download links, file names, the address of the page a download came from, browser information, and the cookies a download needs. Those cookies can include sign-in information needed to download protected files. It also reads tab addresses to offer per-site controls and to close tabs left empty by a download.
+It is in one folder:
 
-## How it's used
+- Mac: `~/Library/Application Support/BandwidthGoblin Rust`
+- Windows: `%APPDATA%\BandwidthGoblin Rust`
+- Linux: `~/.local/share/bandwidthgoblin-rust`
 
-This information goes straight to the BandwidthGoblin app on your own computer, which uses it to download the file. The extension doesn't send it to any server of ours, sell it, or use it for advertising or tracking.
+**To delete it**, open About and credits and choose **Erase my data**. Finished downloads stay where you saved them. Deleting the folder while the app is closed takes away the same, except two things: unfinished downloads (their names end in `.bgpart`) stay in your download folder, and the setting to open torrent files with the app stays with your system.
 
-## Storage and controls
+## Who it talks to
 
-Extension settings are stored in your browser and are not synced. The extension doesn't keep its own copy of your cookies. You can turn off automatic capture, exclude websites, or uninstall the extension to remove its settings.
+- **The site of each link you add**, and the servers that site keeps its files on. They see your internet address, as they would from a browser, and their own privacy policies apply.
+- **For torrents**: the trackers named in the torrent, public ones, the public peer network (DHT), and the other people sharing it. All of them can see your internet address. That is how torrents work.
 
-## Limited Use
+With several networks in use, each site can see the address of each of them.
 
-The extension's use of information received from Google APIs adheres to the Chrome Web Store User Data Policy, including the Limited Use requirements.
+**If you use a VPN** that carries all your traffic, downloads go through it alone and your other networks are left out until you turn it off. If the VPN drops, downloads go on over your own networks, and sites then see your own address. A VPN that only leads to some places (a company's network, Tailscale) isn't used. On Mac and Linux, neither is an old L2TP one.
 
-## Contact
+It doesn't look for updates and sends no crash reports.
 
-For privacy questions, open an issue at https://github.com/artsbyankit/BandwidthGoblin/issues. Don't put cookies or private download links in a public issue.
+## The clipboard
 
-BandwidthGoblin is built on [Plexo](https://github.com/anmolkapil/plexo) by Anmol Kapil, whose extension this one is based on.
+When you open New download, or come back to it with its box still empty, the app looks whether you have copied a link, and puts it in the box. As with a link you paste, it then asks that site for its title, picture or size, to show you what it is. Links that look like a sign-in, a password reset or an unsubscribe, and links with a password or token in them, are left alone. Anything else you copied is dropped at once. Apart from that it reads the clipboard only when you paste, and no download starts until you say so.
+
+## The browser extension
+
+It reads the page you are on only when you click its button, and passes the links and names of the files it finds to the app on the same computer. When your browser starts a download, it passes on that link, name and size, unless you switch that off in the button's right-click menu; private windows are left alone. The app then asks the site for the file by itself. The extension can't read cookies, passwords or history.
+
+## Children
+
+The app asks nobody for personal details, children included.
+
+## Questions
+
+Open an [issue](https://github.com/artsbyankit/BandwidthGoblin/issues). Issues are public, so leave personal details out.

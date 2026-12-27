@@ -1,0 +1,26 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, windows-2022, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUST_FONTCONFIG_DLOPEN: "1"
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo test --workspace --no-fail-fast
+  # Stops at a library with a known security hole.
+  libraries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo install cargo-audit --locked
+      # 0293 (ringbuf, in the torrent library) needs stored items that can crash while being cleaned
+      # up. Only plain bytes are stored there. Goes once librqbit-utp takes ringbuf 0.5.2 or newer.
+      - run: cargo audit --ignore RUSTSEC-2026-0293

@@ -1,40 +1,20 @@
-# Security policy
+# Security
 
-## Reporting a vulnerability
+Found a way BandwidthGoblin could harm someone's computer or privacy? Open an issue saying that you
+found a security problem and which part it is in, but leave out how to use it. We'll arrange a
+private way to send the details.
 
-Please don't open a public issue for a security problem. Report it privately through GitHub instead: open the [Security tab](https://github.com/artsbyankit/BandwidthGoblin/security) and click **Report a vulnerability**. Only the maintainer can see the report.
+What the app does to keep you safe:
 
-A useful report includes:
+- Secure connections are always checked (TLS 1.2 or newer, with a valid certificate), and a secure link that sends the app on to an unsecured one is refused.
+- File names from websites are cleaned, so a download can't land outside your download folder.
+- Finished files are marked as coming from the internet, so macOS and Windows check a program before it first runs.
+- Only a browser extension can hand the app links, over a connection that never leaves your computer. In Chrome it has to be BandwidthGoblin's own; Firefox doesn't let the app tell extensions apart. Web pages can't.
+- The app never opens or runs a downloaded file by itself.
+- The libraries inside are checked for known security holes with every change to the code.
+- It has no account, and it never reads your browser's cookies or passwords.
 
-- what an attacker can do, and what they need first (a crafted link or file, a malicious website, code already running on the computer)
-- the steps or a small test that shows it, and the BandwidthGoblin version and operating system
-- a suggested fix, if you have one
+What it doesn't have yet: a paid signing certificate, so your system can't confirm who made it. Get it
+only from this page, and compare a file with SHA256SUMS.txt in its release if you want to be sure.
 
-## What to expect
-
-BandwidthGoblin is maintained by one person, so these are aims rather than promises:
-
-- a reply within a week
-- an assessment, and a planned fix or an explanation, within a few weeks
-- a new release once it's fixed, which reaches users through automatic updates
-
-The advisory is published once the fix has been released, with credit to you unless you'd rather stay anonymous. Please keep the details private until then.
-
-## Supported versions
-
-Only the latest release gets security fixes. BandwidthGoblin updates itself, so most people are already on it.
-
-## Scope
-
-In scope:
-
-- the BandwidthGoblin app for macOS, Windows, and Linux, including its download, torrent, and update code
-- the browser extension in `extension/`
-- the release workflows and build setup in this repository
-
-A problem that is in Plexo itself, which BandwidthGoblin is built on, is worth reporting to [Plexo](https://github.com/anmolkapil/plexo/security) too.
-
-Out of scope:
-
-- problems in a dependency that BandwidthGoblin doesn't expose (please report those upstream)
-- a malicious server sending the wrong content for a link you chose to download, unless BandwidthGoblin makes it worse (for example, by writing outside the folder you picked)
+What it can't do: tell whether a file you chose is safe. Open only files from sources you trust.

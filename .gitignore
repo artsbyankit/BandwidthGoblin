@@ -1,11 +1,3 @@
-node_modules
-dist
-out
-.DS_Store
-.eslintcache
-*.log*
-test-results
-playwright-report
-*.tsbuildinfo
-dist-beta
-build/beta
+/target
+*.bgpart
+/.claude
