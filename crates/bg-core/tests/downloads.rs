@@ -563,7 +563,8 @@ fn brought(engine: &Engine, id: u64, network: &str) -> u64 {
 
 #[test]
 fn a_network_connected_during_a_download_joins_it() {
-    let server = Server::start(16 * MIB);
+    // Big enough that the first network can't have taken every block before the second is there.
+    let server = Server::start(64 * MIB);
     server.behaviour.throttle.store(300_000, Ordering::Relaxed);
     let f = fixture();
     let [one, two] = <[Network; 2]>::try_from(two_networks()).unwrap();
@@ -582,7 +583,7 @@ fn a_network_connected_during_a_download_joins_it() {
 /// had nothing to offer.
 #[test]
 fn a_network_connected_just_as_a_download_starts_joins_it() {
-    let server = Server::start(16 * MIB);
+    let server = Server::start(64 * MIB);
     server.behaviour.throttle.store(300_000, Ordering::Relaxed);
     // The first answer, and so the start, is a second away.
     server.behaviour.busy_from_the_start.store(true, Ordering::Relaxed);
@@ -727,7 +728,7 @@ fn a_finished_file_is_marked_as_from_the_internet() {
 
 #[test]
 fn a_new_network_waits_for_a_yes_when_asked_to() {
-    let server = Server::start(12 * MIB);
+    let server = Server::start(64 * MIB);
     server.behaviour.throttle.store(MIB as u64 / 4, Ordering::Relaxed);
     let f = fixture();
     let [a, b]: [Network; 2] = two_networks().try_into().unwrap();

@@ -13,6 +13,7 @@ server that misbehaves, thousands of random clicks. Your list and settings are k
 ### Downloads
 
 - A torrent that has gone quiet asks everyone it knows again after three minutes. Before, it could stand still for up to an hour.
+- A download waiting because of a data limit no longer gives up, now and then, just as a network with room is connected.
 - YouTube subtitles start with the language spoken in the video, then English. Before, a film with many languages started with the first of the alphabet.
 - Pictures get the file ending of what they really are, and names no longer show `&amp;`.
 

@@ -1757,11 +1757,13 @@ fn nearby(network: Arc<NetRt>) -> Arc<NetRt> {
 /// The networks a download starts with. With none it may use, it waits for one.
 async fn networks_to_start(inner: &Inner, handle: &DlHandle, cancel: &CancellationToken) -> Result<Vec<Arc<NetRt>>, String> {
     loop {
+        // (Asked first: one that is being connected right now is then seen by either.)
+        let elsewhere = room_elsewhere(inner, handle);
         let mut networks = networks_for(inner, handle)?;
         if !networks.is_empty() {
             // One at its data limit is left out; with all of them there, nothing is fetched.
             networks.retain(|n| !n.over.load(Ordering::Relaxed));
-            if !networks.is_empty() || !room_elsewhere(inner, handle) {
+            if !networks.is_empty() || !elsewhere {
                 lock(handle).waiting = false;
                 return if networks.is_empty() { Err(ALL_AT_LIMIT.to_string()) } else { Ok(networks) };
             }
@@ -2626,11 +2628,15 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
         while tasks.try_join_next().is_some() {}
         // Every one is at its data limit, and none that is connected has room.
         let spent = !networks.is_empty() && joining.is_empty() && networks.iter().all(|n| n.over.load(Ordering::Relaxed));
-        let room = spent && networks_for(inner, handle).unwrap_or_default().iter().any(|n| !n.over.load(Ordering::Relaxed));
-        let elsewhere = spent && !room && room_elsewhere(inner, handle);
+        // (Asked in this order, one that is being connected right now is seen by either.)
+        let elsewhere = spent && room_elsewhere(inner, handle);
+        let with_room: Vec<_> = if spent { networks_for(inner, handle).unwrap_or_default().into_iter().filter(|n| !n.over.load(Ordering::Relaxed)).collect() } else { Vec::new() };
+        let room = !with_room.is_empty();
+        // One that has only just come joins in on the next round.
+        let no_help = with_room.iter().all(|n| later.contains_key(&n.key));
         {
             let mut dl = lock(handle);
-            dl.waiting = networks.is_empty() || elsewhere;
+            dl.waiting = networks.is_empty() || (elsewhere && !room);
             if dl.waiting {
                 // Not the server's fault: the silence doesn't count against it.
                 dl.speed = 0.0;
@@ -2642,7 +2648,7 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
         if spent && !room && !elsewhere {
             break Err(ALL_AT_LIMIT.to_string());
         }
-        if spent && splittable && room {
+        if spent && splittable && room && no_help {
             break Err(THESE_AT_LIMIT.to_string());
         }
         if spent && !splittable {
@@ -3243,6 +3249,8 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
     let mut marked = std::collections::HashSet::new();
     loop {
         let waited = networks.is_empty();
+        // (Asked first: one that is being connected right now is then seen by either.)
+        let elsewhere = room_elsewhere(inner, handle);
         follow_networks(inner, handle, &mut networks, &relay, &search);
         // Less than one piece of a file in all that time is only talk.
         let come: u64 = relay.carried().values().sum();
@@ -3261,7 +3269,7 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
                 }
             }
         }
-        if !networks.is_empty() && networks.iter().all(|n| n.over.load(Ordering::Relaxed)) && !room_elsewhere(inner, handle) {
+        if !networks.is_empty() && networks.iter().all(|n| n.over.load(Ordering::Relaxed)) && !elsewhere {
             let _ = session.delete(torrent.id().into(), false).await;
             return Err(ALL_AT_LIMIT.to_string());
         }
