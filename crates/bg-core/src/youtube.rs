@@ -415,6 +415,9 @@ pub fn captions(player: &Value) -> Vec<Caption> {
             tracks.push(Caption { url: format!("{url}&tlang=en"), lang: "en".to_string(), name: "English (auto-translated)".to_string() });
         }
     }
+    // Players show the first one: the language that is spoken, else English.
+    let spoken = spoken.and_then(|t| t["languageCode"].as_str()).map(base);
+    tracks.sort_by_key(|t| if Some(base(&t.lang)) == spoken { 0 } else { 2 - (base(&t.lang) == "en") as u8 });
     tracks
 }
 
@@ -607,8 +610,8 @@ mod tests {
         // The uploader's German, and automatic captions for the spoken Spanish: English is added, translated.
         let player = json!({ "captions": { "playerCaptionsTracklistRenderer": { "captionTracks": [track("de", "German", None), track("es", "Spanish (auto-generated)", Some("asr"))] } } });
         let got = captions(&player);
-        assert_eq!(got.iter().map(|c| (c.lang.as_str(), c.name.as_str())).collect::<Vec<_>>(), [("de", "German"), ("es", "Spanish (auto-generated)"), ("en", "English (auto-translated)")]);
-        assert_eq!(got[2].url, "https://y/tt?lang=es&fmt=json3&tlang=en");
+        assert_eq!(got.iter().map(|c| (c.lang.as_str(), c.name.as_str())).collect::<Vec<_>>(), [("es", "Spanish (auto-generated)"), ("en", "English (auto-translated)"), ("de", "German")]);
+        assert_eq!(got[1].url, "https://y/tt?lang=es&fmt=json3&tlang=en");
         // An uploader's English leaves the automatic English out.
         let player = json!({ "captions": { "playerCaptionsTracklistRenderer": { "captionTracks": [track("en", "English", None), track("en", "English (auto-generated)", Some("asr"))] } } });
         assert_eq!(captions(&player).len(), 1);

@@ -196,3 +196,98 @@ fn a_network_connected_during_a_stream_joins_it() {
     assert!(brought(id, "two") > 1_000_000);
     check(&std::fs::read(engine.download(id).unwrap().path).unwrap());
 }
+
+/// Its server drops, shortens and refuses pieces while the video is paused, resumed, restarted and
+/// moved between networks at random: every frame is still there once, in order. (`BG_SEED=n`.)
+#[test]
+fn a_stream_survives_whatever_is_done_to_it() {
+    let seed: u64 = std::env::var("BG_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let dice = move |mut dice: u64| {
+        move |sides: u64| {
+            dice ^= dice << 13;
+            dice ^= dice >> 7;
+            dice ^= dice << 17;
+            (dice >> 11) % sides
+        }
+    };
+    let start = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let (mut roll, server_dice) = (dice(start), Arc::new(std::sync::Mutex::new(dice(!start | 1))));
+    let calm = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // In front of the good server stands one that misbehaves.
+    let good = serve(film(), false).trim_start_matches("http://").to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    let quiet = calm.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let (good, quiet, dice) = (good.clone(), quiet.clone(), server_dice.clone());
+            std::thread::spawn(move || {
+                let mut asked = [0u8; 8192];
+                let read = stream.read(&mut asked).unwrap_or(0);
+                let mut to = std::net::TcpStream::connect(good).unwrap();
+                let _ = to.write_all(&asked[..read]);
+                let mut answer = Vec::new();
+                let _ = to.read_to_end(&mut answer);
+                let (what, cut) = {
+                    let mut roll = dice.lock().unwrap();
+                    (roll(12), roll(answer.len().max(1) as u64) as usize)
+                };
+                let answer = match what {
+                    _ if quiet.load(std::sync::atomic::Ordering::Relaxed) => &answer[..],
+                    0 => return,
+                    1 | 2 => &answer[..cut],
+                    3 => b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    _ => &answer[..],
+                };
+                for part in answer.chunks(60_000) {
+                    if stream.write_all(part).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            });
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let networks = |ids: &[&str]| ids.iter().map(|id| Network { id: id.to_string(), label: id.to_string(), kind: NetworkKind::Other, address: "127.0.0.1".parse().unwrap() }).collect::<Vec<_>>();
+    let begin = || Engine::new(EngineConfig { data_dir: dir.path().join("data"), download_dir: dir.path().to_path_buf(), networks: Some(networks(&["one", "two"])) }).unwrap();
+    let mut engine = begin();
+    // Slow enough that it is still under way when things go wrong.
+    engine.set_speed_limit(Some(400_000));
+    let id = engine.add(&format!("{at}/film/index.m3u8")).unwrap();
+    let mut done = Vec::new();
+    for _ in 0..25 {
+        let what = roll(8);
+        done.push(what);
+        match what {
+            0 => engine.pause(id),
+            1..=3 => engine.resume(id),
+            4 => engine.set_networks(networks([&["one"][..], &["two"], &["one", "two"], &[]][roll(4) as usize])),
+            5 => engine.set_speed_limit([Some(400_000), Some(1_500_000)][roll(2) as usize]),
+            6 => {
+                drop(engine);
+                engine = begin();
+            }
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(20 + roll(300)));
+    }
+    calm.store(true, std::sync::atomic::Ordering::Relaxed);
+    engine.set_networks(networks(&["one", "two"]));
+    engine.set_speed_limit(None);
+    let began = Instant::now();
+    let path = loop {
+        let now = engine.download(id).unwrap();
+        match now.status {
+            Status::Completed => break now.path,
+            Status::Paused | Status::Failed(_) => engine.resume(id),
+            _ => {}
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "seed {seed}: stuck after {done:?}: {now:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    check(&std::fs::read(&path).unwrap());
+    drop(engine);
+    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|f| f.file_name()).filter(|n| n != "data" && Some(&**n) != path.file_name()).collect();
+    assert!(left.is_empty(), "seed {seed}: left behind after {done:?}: {left:?}");
+}

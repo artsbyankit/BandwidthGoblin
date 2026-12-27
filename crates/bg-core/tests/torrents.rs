@@ -237,3 +237,97 @@ fn a_torrent_waits_without_a_network_and_carries_on_with_one() {
     assert!(back.elapsed() < Duration::from_secs(20), "it took {:?} to pick up again", back.elapsed());
     assert_eq!(std::fs::read(swarm.dir.path().join("got/film.bin")).unwrap(), swarm.data);
 }
+
+/// Paused, resumed, cut off, restarted, taken off and added again at random: the file is right in
+/// the end, and nothing else is left in the folder. (`BG_SEED=n` tries another run.)
+#[test]
+fn a_torrent_survives_whatever_is_done_to_it() {
+    let swarm = swarm();
+    let dir = tempfile::tempdir().unwrap();
+    let seed: u64 = std::env::var("BG_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let mut dice = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut roll = move |sides: u64| {
+        dice ^= dice << 13;
+        dice ^= dice >> 7;
+        dice ^= dice << 17;
+        (dice >> 11) % sides
+    };
+    let network = || vec![Network { id: if cfg!(target_os = "macos") { "lo0" } else { "lo" }.into(), label: "Loopback".into(), kind: NetworkKind::Other, address: Ipv4Addr::LOCALHOST.into() }];
+    let mut one = engine(dir.path());
+    let mut id = one.add(&swarm.link).unwrap();
+    let mut done = Vec::new();
+    for _ in 0..25 {
+        let what = roll(8);
+        done.push(what);
+        match what {
+            0 | 1 => one.pause(id),
+            2 | 3 => one.resume(id),
+            4 => one.set_networks(if roll(2) == 0 { Vec::new() } else { network() }),
+            5 => one.set_speed_limit([None, Some(800_000)][roll(2) as usize]),
+            6 => {
+                drop(one);
+                one = engine(dir.path());
+                id = one.downloads()[0].id;
+            }
+            _ => {
+                one.remove(id, true);
+                id = one.add(&swarm.link).unwrap();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(30 + roll(500)));
+    }
+    one.set_networks(network());
+    one.set_speed_limit(None);
+    let began = Instant::now();
+    loop {
+        let now = one.download(id).unwrap();
+        match now.status {
+            Status::Completed => break,
+            Status::Paused | Status::Failed(_) => one.resume(id),
+            _ => {}
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "seed {seed}: stuck after {done:?}: {now:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let at = one.download(id).unwrap().path;
+    assert!(std::fs::read(&at).unwrap() == swarm.data, "seed {seed}: the file is wrong after {done:?}");
+    drop(one);
+    let top = |path: &Path| std::fs::read_dir(path).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+    assert_eq!(top(at.parent().unwrap()).iter().filter(|n| !n.starts_with('.') && *n != "state").count(), 1, "seed {seed}: left behind after {done:?}: {:?}", top(at.parent().unwrap()));
+}
+
+/// The library puts off someone it lost for ten seconds, then a minute, then six: the app turns to
+/// them again itself when nothing arrives.
+#[test]
+fn a_torrent_gone_quiet_asks_everyone_again() {
+    use std::io::Write;
+    let swarm = swarm();
+    // The only one who has the file hangs up on the first three calls.
+    let door = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (at, has) = (door.local_addr().unwrap(), SocketAddr::new(Ipv4Addr::LOCALHOST.into(), swarm._sessions[0].listen_addr().unwrap().port()));
+    std::thread::spawn(move || {
+        for (n, caller) in door.incoming().flatten().enumerate() {
+            if n < 3 {
+                continue;
+            }
+            let there = std::net::TcpStream::connect(has).unwrap();
+            for (mut from, mut to) in [(caller.try_clone().unwrap(), there.try_clone().unwrap()), (there, caller)] {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.flush();
+                    let _ = to.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        }
+    });
+    let (tracker, _) = tracker(at, at);
+    let file = std::fs::read(swarm.dir.path().join("film.torrent")).unwrap();
+    let info = file.windows(6).position(|w| w == b"4:info").unwrap();
+    let url = format!("udp://{tracker}/announce");
+    let path = swarm.dir.path().join("other.torrent");
+    std::fs::write(&path, [format!("d8:announce{}:{url}", url.len()).as_bytes(), &file[info..]].concat()).unwrap();
+    let engine = engine(swarm.dir.path());
+    let id = engine.add(&bandwidthgoblin_core::torrent_file_link(&path).unwrap()).unwrap();
+    until("the download", || engine.download(id).unwrap().status == Status::Completed);
+    assert!(std::fs::read(engine.download(id).unwrap().path).unwrap() == swarm.data);
+}

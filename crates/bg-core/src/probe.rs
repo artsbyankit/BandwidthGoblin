@@ -37,6 +37,15 @@ impl std::fmt::Display for ProbeError {
     }
 }
 
+const NO_ADDRESS: &str = "there is no such address, or no internet connection";
+const NO_WAY: &str = "there is no way to it from this network";
+
+/// Whether a server that was reached before can't even be looked for now: the internet connection
+/// is gone, not the server.
+pub(crate) fn offline(why: &str) -> bool {
+    why.contains(NO_ADDRESS) || why.contains(NO_WAY)
+}
+
 /// The server answered, but not in a way that can be trusted.
 const BAD_CERTIFICATE: &str = "The server couldn't prove who it is (its security certificate isn't valid). On a guest Wi-Fi, open its sign-in page first";
 const NO_SECURITY: &str = "The server doesn't offer a secure enough connection";
@@ -59,14 +68,14 @@ pub fn describe(error: &reqwest::Error) -> String {
             return NO_SECURITY.to_string();
         }
         if text.contains("dns error") || text.contains("failed to lookup address") {
-            return "there is no such address, or no internet connection".to_string();
+            return NO_ADDRESS.to_string();
         }
         if let Some(io) = inner.downcast_ref::<std::io::Error>() {
             use std::io::ErrorKind::*;
             match io.kind() {
                 ConnectionRefused => return "it refused the connection".to_string(),
                 ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof => return "the connection was cut off".to_string(),
-                NetworkUnreachable | HostUnreachable | NetworkDown => return "there is no way to it from this network".to_string(),
+                NetworkUnreachable | HostUnreachable | NetworkDown => return NO_WAY.to_string(),
                 _ => {}
             }
         }
@@ -164,9 +173,21 @@ fn file_name(headers: &HeaderMap, url: &str) -> String {
     let from_url = || {
         let parsed = url::Url::parse(url).ok()?;
         let last = parsed.path_segments()?.filter(|s| !s.is_empty()).next_back()?.to_string();
-        Some(percent_decode_str(&last).decode_utf8_lossy().into_owned())
+        let name = percent_decode_str(&last).decode_utf8_lossy().into_owned();
+        Some(as_picture(name, &header(headers, "content-type").unwrap_or_default()))
     };
     sanitize_file_name(&named.or_else(from_url).unwrap_or_default())
+}
+
+/// Sites that turn a picture into another kind leave the old ending in its address.
+fn as_picture(name: String, kind: &str) -> String {
+    const KINDS: [(&str, &str); 5] = [("image/jpeg", "jpg"), ("image/png", "png"), ("image/webp", "webp"), ("image/gif", "gif"), ("image/heic", "heic")];
+    let kind = kind.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let ending = |name: &str| name.rsplit_once('.').map(|(stem, ext)| (stem.to_string(), ext.to_ascii_lowercase().replace("jpeg", "jpg")));
+    match (KINDS.iter().find(|(k, _)| *k == kind), ending(&name)) {
+        (Some((_, right)), Some((stem, ext))) if ext != *right && KINDS.iter().any(|(_, e)| *e == ext) => format!("{stem}.{right}"),
+        _ => name,
+    }
 }
 
 /// The file name in a Content-Disposition header: `filename*=UTF-8''…` wins over `filename=`.
@@ -217,8 +238,9 @@ pub fn disposition_file_name(value: &str) -> Option<String> {
 /// be missing; with neither it is empty. Both are other people's words, so they are kept short
 /// and to what reads well in a file name ([`sanitize_file_name`] still has the last say).
 pub fn post_name(who: &str, title: &str) -> String {
-    let who = short(who.trim_start_matches('@'), 40, 60);
-    let title = short(title, 90, 120);
+    // (Some sites give names as they are written inside a page: "A &amp; B".)
+    let who = short(crate::social::unescape(who).trim_start_matches('@'), 40, 60);
+    let title = short(&crate::social::unescape(title), 90, 120);
     // "Artist - Song" on Artist's own channel already begins with the name.
     let begins = title.to_lowercase().strip_prefix(&who.to_lowercase()).is_some_and(|rest| rest.is_empty() || rest.trim_start().starts_with(['-', '–', '—']));
     match (who.is_empty(), title.is_empty()) {
@@ -312,6 +334,9 @@ mod tests {
             Some("naïve file.txt")
         );
         assert_eq!(disposition_file_name("inline"), None);
+        for (name, kind, right) in [("a.png", "image/jpeg", "a.jpg"), ("a.JPEG", "image/jpeg", "a.JPEG"), ("a.bin", "image/png", "a.bin"), ("a.webp", "text/html", "a.webp")] {
+            assert_eq!(as_picture(name.into(), kind), right);
+        }
     }
 
     #[test]
@@ -320,6 +345,7 @@ mod tests {
         assert_eq!(post_name("nasa", "Look: https://t.co/abc \"what\" a/b?"), "nasa - Look what a-b");
         assert_eq!(post_name("Rick Astley", "Rick Astley - Never Gonna"), "Rick Astley - Never Gonna");
         assert_eq!(post_name("Ann", "Ann sings"), "Ann - Ann sings");
+        assert_eq!(post_name("Life &amp; Blog", "It&#39;s"), "Life & Blog - It's");
         assert_eq!((post_name("a", ""), post_name("", "b"), post_name("", " ")), ("a".into(), "b".into(), "".into()));
         assert_eq!(post_name("me", "The first line is the title\nand the rest is not"), "me - The first line is the title");
         // Long, without spaces, or meant to lead out of the folder or to hide what it is.

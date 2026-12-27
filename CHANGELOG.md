@@ -1,5 +1,34 @@
 # What changed
 
+## 2.0.1
+
+A release of fixes, after ten rounds of tests: an internet outage, damaged lists, full disks, a
+server that misbehaves, thousands of random clicks. Your list and settings are kept.
+
+### When the internet goes away
+
+- A running download waits up to half an hour for it, instead of failing after two minutes. One you resume meanwhile waits too.
+- A connection that died unnoticed (after sleep, or a change of network) no longer costs 20 seconds a try.
+
+### Downloads
+
+- A torrent that has gone quiet asks everyone it knows again after three minutes. Before, it could stand still for up to an hour.
+- YouTube subtitles start with the language spoken in the video, then English. Before, a film with many languages started with the first of the alphabet.
+- Pictures get the file ending of what they really are, and names no longer show `&amp;`.
+
+### The app
+
+- A damaged download list no longer keeps the app from starting.
+- Less memory: the letters the window had drawn could take 128 MB.
+- Words in the window no longer roll in again after it has been resting.
+
+### Clearer messages
+
+- A full disk, or a folder the app may not write in, is said in plain words.
+- Posts from Threads, Bluesky, Tumblr and LinkedIn: the app says that it can't save them, instead of saving the web page.
+- An ordinary web page is called that in the preview of a link.
+- A Dailymotion video that was taken down is said to be gone.
+
 ## 2.0.0
 
 BandwidthGoblin is a new app: written from scratch in Rust, in place of the Electron one, with no

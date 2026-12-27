@@ -205,6 +205,9 @@ fn dailymotion(answer: &Value, id: &str) -> Result<(String, String), String> {
     let error = &answer["error"];
     if !error.is_null() {
         let why = error["title"].as_str().or(error["message"].as_str()).unwrap_or("this video can't be played");
+        if why.contains("find object") {
+            return Err("This video isn't on Dailymotion any more".to_string());
+        }
         return Err(format!("Dailymotion: {}", why.trim_end_matches('.')));
     }
     if answer["mode"].as_str() == Some("live") {

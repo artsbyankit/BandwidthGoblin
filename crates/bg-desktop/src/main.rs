@@ -119,7 +119,7 @@ fn graphics(viewport: egui::ViewportBuilder, only: Option<eframe::wgpu::Backends
 /// A developer's test switch, set as an environment variable. Only builds made for testing look
 /// at them: the released app has none.
 pub(crate) fn dev_var(name: &str) -> Option<std::ffi::OsString> {
-    if cfg!(debug_assertions) { std::env::var_os(name) } else { None }
+    if cfg!(any(debug_assertions, test)) { std::env::var_os(name) } else { None }
 }
 
 /// The same, as text.

@@ -1,6 +1,6 @@
 # What works, and what is in progress
 
-As of version 2.0.0. "Works" means it was run for real on a Mac, not only in the automatic tests.
+As of version 2.0.1. "Works" means it was run for real on a Mac, not only in the automatic tests.
 
 What comes next is in the [plan](ROADMAP.md).
 
@@ -21,7 +21,7 @@ If you try something marked 🟡, please [say how it went](https://github.com/ar
 | Social posts | | |
 | --- | --- | --- |
 | Public posts on X, Instagram, Facebook, Reddit, Pinterest | ✅ | every picture of a post |
-| Instagram posts with both pictures and videos | 🟡 | not tested yet |
+| Instagram posts with both pictures and videos | ✅ | tested with a post of 5 videos and 3 pictures |
 | Private or age-restricted posts | ❌ | only through the browser extension, below |
 
 | Browser extension | | |
@@ -51,7 +51,7 @@ If you try something marked 🟡, please [say how it went](https://github.com/ar
 | Several networks at once | ✅ | |
 | Networks that connect or disconnect during a download | ✅ | tested on files, streamed video and torrents; YouTube uses the same code but wasn't tried |
 | Files named after who posted them and the title | ✅ | |
-| Speed limit for each network; networks and video quality for one download; a preview of a link | ✅ | in 2.0; tested on files, the quality choice not with a whole YouTube download |
+| Speed limit for each network; networks and video quality for one download; a preview of a link | ✅ | in 2.0; tested on files, and the quality choice with whole YouTube downloads |
 | Monthly data limit for each network | ✅ | not tested with streamed video |
 | Read-only or deleted download folder | 🟡 | not tested |
 | All the networks you left on disconnect | ✅ | it waits, and carries on when one is back |

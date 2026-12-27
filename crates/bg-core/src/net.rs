@@ -265,7 +265,8 @@ pub fn list_networks() -> Vec<Network> {
         }
         let port = ports.get(&iface.name);
         let linux = {
-            let driver = std::fs::canonicalize(format!("/sys/class/net/{}/device/driver", iface.name)).ok();
+            // (Android keeps this from apps, and logs every try.)
+            let driver = if cfg!(target_os = "linux") { std::fs::canonicalize(format!("/sys/class/net/{}/device/driver", iface.name)).ok() } else { None };
             describe_linux_device(&iface.name, driver.as_deref().and_then(|d| d.file_name()).and_then(|d| d.to_str()))
         };
         let kind = match port {
@@ -364,6 +365,9 @@ fn builder() -> reqwest::ClientBuilder {
         // stream of a network on one TCP connection, and one lost packet would stall them all.
         .http1_only()
         .pool_max_idle_per_host(64)
+        // Used again only right away: one that died unnoticed (a sleep, a change of network) would
+        // cost each try the whole wait for an answer.
+        .pool_idle_timeout(Duration::from_secs(10))
         // Some sites hand out a cookie on the way to the file and want it back.
         .cookie_store(true)
         .redirect(reqwest::redirect::Policy::custom(|next| {

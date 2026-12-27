@@ -77,7 +77,8 @@ pub fn save_blocks(blocks: &[Block]) -> SavedBlocks {
 /// rather than trusting bytes it can't account for.
 pub fn restore_blocks(total_bytes: u64, block_size: u64, total_blocks: u64, saved: &SavedBlocks) -> Option<Vec<Block>> {
     let expected = if total_bytes > 0 && block_size > 0 { total_bytes.div_ceil(block_size) } else { 1 };
-    if expected != total_blocks {
+    // (More blocks than any download has would only fill the memory.)
+    if expected != total_blocks || expected > 1 << 24 {
         return None;
     }
     Some(restore_onto(|| plan_blocks(total_bytes, block_size), saved))

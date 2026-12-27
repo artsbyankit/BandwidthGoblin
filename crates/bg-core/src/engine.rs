@@ -37,6 +37,8 @@ const SILENT_AFTER: Duration = Duration::from_secs(20);
 /// A download that gains nothing for this long, while its requests fail, is reported as failed.
 /// Long enough to wait out a busy server or a network that dropped for a moment.
 const GIVE_UP_AFTER: Duration = Duration::from_secs(120);
+/// The same while the internet connection itself is gone, though a network is there.
+const OFFLINE_FOR: Duration = Duration::from_secs(30 * 60);
 /// How long after a network turned out to have no addresses for a video it is asked again.
 const ASK_AGAIN: Duration = Duration::from_secs(60);
 /// The same when there is no other network to go on with.
@@ -49,6 +51,10 @@ const RETRY_AFTER_MAX: Duration = Duration::from_secs(120);
 /// right after, and downloads left from last time must not run without them.
 /// How long a magnet link's details are looked for.
 const NOBODY_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// A torrent nothing arrives for turns to everyone it knows again after this long. (Tests don't
+/// wait for minutes.)
+const QUIET_FOR: Duration = Duration::from_secs(if cfg!(debug_assertions) { 5 } else { 3 * 60 });
 /// What is said when nothing answers, here and in the readers of the sites.
 const NO_ANSWER: [&str; 3] = ["Couldn't reach the server", "couldn't be reached", "didn't answer"];
 /// How long the queue then waits before the next try.
@@ -215,6 +221,7 @@ fn period_key(period: DataPeriod) -> u64 {
     }
 }
 
+const UNREAD_SITE: &str = "The app can't save posts from this site yet";
 /// A video site's page that doesn't name one plain video file.
 const NO_VIDEO_NAMED: &str = "This site plays its videos in a way the app can't save yet";
 /// How often a file that only comes in one piece is begun again without getting any further.
@@ -491,7 +498,7 @@ impl Engine {
             std::thread::sleep(Duration::from_millis(200));
             read = std::fs::read(&state_path);
         }
-        let saved: SavedState = match read {
+        let mut saved: SavedState = match read {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
                 // Unreadable (cut short by a crash, or from another version): keep it beside the
                 // new one instead of writing an empty list over it.
@@ -505,6 +512,14 @@ impl Engine {
                 SavedState::default()
             }
         };
+        // Read back from disk, so checked like any input: numbers that would clash are given anew.
+        let mut seen = std::collections::HashSet::new();
+        if saved.next_id > MOST_BYTES || !saved.downloads.iter().all(|d| d.id < saved.next_id && seen.insert(d.id)) {
+            for (id, download) in (1..).zip(&mut saved.downloads) {
+                download.id = id;
+            }
+            saved.next_id = saved.downloads.len() as u64 + 1;
+        }
         let limit = Arc::new(SpeedLimit::default());
         limit.set(saved.speed_limit);
         let downloads = saved
@@ -1269,6 +1284,9 @@ fn view_of(dl: &Dl) -> DownloadView {
 }
 
 fn restore_download(saved: SavedDownload) -> Option<DlHandle> {
+    if saved.total.is_some_and(|total| total > MOST_BYTES) || saved.block_size > MOST_BYTES {
+        return None;
+    }
     let torrent = torrent_link(&saved.url);
     let blocks = if saved.block_count == 0 {
         Vec::new()
@@ -1905,10 +1923,47 @@ enum Outcome {
     Failed(String),
 }
 
+/// The system's own words for trouble with the disk ("Permission denied (os error 13)"), said so
+/// that anyone knows what to do.
+fn in_plain_words(why: String) -> String {
+    use std::io::ErrorKind::*;
+    let said = || {
+        let (rest, code) = why.rsplit_once(" (os error ")?;
+        let what = rest.rsplit_once(": ")?.0;
+        let plain = match std::io::Error::from_raw_os_error(code.trim_end_matches(')').parse().ok()?).kind() {
+            PermissionDenied | ReadOnlyFilesystem => "the app may not write in this folder. Choose another one in Settings",
+            StorageFull | QuotaExceeded => "the disk is full. Make some room, then try again",
+            NotFound => "the folder isn't there any more. Try again to have it made anew",
+            FileTooLarge => "this disk can't hold files this big. Choose a folder on another disk",
+            _ => return None,
+        };
+        Some(format!("{what}: {plain}"))
+    };
+    said().unwrap_or(why)
+}
+
 async fn run_download(inner: Arc<Inner>, handle: DlHandle, cancel: CancellationToken) {
     // A panic (in a library, say) is a failed download, not one that stays "starting" for ever.
-    let run = std::panic::AssertUnwindSafe(run_download_inner(&inner, &handle, &cancel));
-    let result = futures_util::FutureExt::catch_unwind(run).await.unwrap_or_else(|_| Err("The download stopped unexpectedly".to_string()));
+    let began = Instant::now();
+    let result = loop {
+        let run = std::panic::AssertUnwindSafe(run_download_inner(&inner, &handle, &cancel));
+        let result = futures_util::FutureExt::catch_unwind(run).await.unwrap_or_else(|_| Err("The download stopped unexpectedly".to_string()));
+        // One that has begun has seen its server: it is the internet connection that is gone, and
+        // it goes on when that is back.
+        let wait = result.as_ref().is_err_and(|why| crate::probe::offline(why)) && began.elapsed() < OFFLINE_FOR && !cancel.is_cancelled();
+        {
+            let mut dl = lock(&handle);
+            if !wait || dl.downloaded() == 0 {
+                break result;
+            }
+            (dl.rt, dl.safe_blocks, dl.speed, dl.waiting) = (None, None, 0.0, true);
+        }
+        wake(&inner);
+        tokio::select! {
+            _ = cancel.cancelled() => break result,
+            _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+        }
+    };
     let silent = result.as_ref().is_err_and(|why| NO_ANSWER.iter().any(|part| why.contains(part)) && !crate::probe::REFUSED.iter().any(|part| why.contains(part))) && !cancel.is_cancelled();
     let outage = silent && {
         let mut state = lock(&inner.state);
@@ -1947,7 +2002,7 @@ async fn run_download(inner: Arc<Inner>, handle: DlHandle, cancel: CancellationT
                 dl.put_back += 1;
                 Status::Queued
             }
-            Err(message) => Status::Failed(message),
+            Err(message) => Status::Failed(in_plain_words(message)),
         };
         // A failed one keeps its part for "Try again" to carry on from. One the server only
         // sends whole, or that got nothing, has nothing to carry on from: its part goes.
@@ -2228,6 +2283,8 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
                                 continue 'ask;
                             } else if crate::youtube::other_video_site(&url) {
                                 return Err(NO_VIDEO_NAMED.to_string());
+                            } else if crate::social::unread_site(&url) {
+                                return Err(UNREAD_SITE.to_string());
                             }
                         }
                         // A page that can't be read is saved as any link is.
@@ -2634,12 +2691,15 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
         // A server that asked for a wait is given that wait before the silence counts.
         // Only so much, though: one that keeps asking would otherwise never be given up on.
         let waiting_out = rt.hold_until.values().any(|until| Instant::now() < *until);
-        let patience = if rt.hold_until.is_empty() { GIVE_UP_AFTER } else { GIVE_UP_AFTER + RETRY_AFTER_MAX };
+        let patience = patience(rt.last_error.as_deref(), !rt.hold_until.is_empty());
+        let offline = rt.last_gain.elapsed() > Duration::from_secs(5) && rt.last_error.as_deref().is_some_and(crate::probe::offline);
         if rt.last_gain.elapsed() >= patience && !(waiting_out && rt.last_gain.elapsed() < patience + RETRY_AFTER_MAX) {
             if let Some(error) = rt.last_error.take() {
-                break Err(error);
+                break Err(if error.starts_with(char::is_lowercase) { format!("The download stopped: {error}") } else { error });
             }
         }
+        dl.waiting |= offline;
+        let rt = dl.rt.as_mut().expect("set above");
         for stream in &mut rt.streams {
             let instant = std::mem::take(&mut stream.tick_bytes) as f64 / passed;
             stream.speed = stream.speed * 0.7 + instant * 0.3;
@@ -3176,6 +3236,7 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
     let first = networks[0].id.clone();
     let mut last: Option<(u64, Instant)> = None;
     let mut seen = relay.carried();
+    let mut heard: (u64, Instant) = (seen.values().sum(), Instant::now());
     // What each network brought, carried over from an earlier run when it still adds up.
     let mut by: std::collections::BTreeMap<String, u64> = lock(handle).blocks.first().map(|b| b.by_network.clone()).unwrap_or_default();
     let mut names: Vec<(String, u64)> = Vec::new();
@@ -3183,7 +3244,14 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
     loop {
         let waited = networks.is_empty();
         follow_networks(inner, handle, &mut networks, &relay, &search);
-        if waited && !networks.is_empty() {
+        // Less than one piece of a file in all that time is only talk.
+        let come: u64 = relay.carried().values().sum();
+        if come >= heard.0 + 16 * 1024 {
+            heard = (come, Instant::now());
+        }
+        let quiet = heard.1.elapsed() > QUIET_FOR && !matches!(torrent.stats().state, librqbit::TorrentStatsState::Initializing { .. });
+        if (waited || quiet) && !networks.is_empty() {
+            heard.1 = Instant::now();
             // The library puts off people it lost for longer and longer. Stopped and started, it
             // turns to all of them again at once.
             if session.pause(&torrent).await.is_ok() {
@@ -3853,6 +3921,15 @@ async fn fetch_part(ctx: &RunCtx, network: &NetRt, stop: &CancellationToken, str
     }
 }
 
+/// How long a download may go without a byte while its requests fail.
+fn patience(error: Option<&str>, asked_to_wait: bool) -> Duration {
+    match error {
+        Some(why) if crate::probe::offline(why) => OFFLINE_FOR,
+        _ if asked_to_wait => GIVE_UP_AFTER + RETRY_AFTER_MAX,
+        _ => GIVE_UP_AFTER,
+    }
+}
+
 /// "bytes 100-199/1000" → (100, Some(1000)); the total is `None` for "/*".
 fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
     let (range, total) = value.trim().strip_prefix("bytes")?.trim().split_once('/')?;
@@ -4031,6 +4108,23 @@ mod tests {
         // One from before places were noted down may lie over the user's own file.
         engine.remove(add(dir.path().join("old.mp3"), None, &["old.mp3"]), false);
         assert!(dir.path().join("old.mp3").exists());
+    }
+
+    #[test]
+    fn an_internet_connection_that_is_gone_is_waited_for() {
+        assert_eq!(patience(Some("there is no such address, or no internet connection"), true), OFFLINE_FOR);
+        assert_eq!(patience(Some("Couldn't reach the server: there is no way to it from this network"), false), OFFLINE_FOR);
+        assert_eq!(patience(Some("The server didn't answer"), false), GIVE_UP_AFTER);
+        assert_eq!(patience(None, true), GIVE_UP_AFTER + RETRY_AFTER_MAX);
+    }
+
+    #[test]
+    fn disk_trouble_is_said_plainly() {
+        let denied = std::io::Error::from_raw_os_error(if cfg!(windows) { 5 } else { 13 });
+        assert_eq!(in_plain_words(format!("Couldn't create the file: {denied}")), "Couldn't create the file: the app may not write in this folder. Choose another one in Settings");
+        for other in ["The server didn't answer", "Odd: thing (os error 9999)", "Odd (os error x)"] {
+            assert_eq!(in_plain_words(other.to_string()), other);
+        }
     }
 
     #[test]

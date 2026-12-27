@@ -1,7 +1,7 @@
 //! Feeds the readers of outside data (pages, torrent files, names, videos) damaged input: they may
 //! say no, but not crash, hang or fill the memory. And looks at servers with bad certificates.
 
-use bandwidthgoblin_core::{audio, engine, mux, probe, social, trackers, youtube, VideoPrefs};
+use bandwidthgoblin_core::{audio, engine, mux, probe, social, trackers, youtube, Engine, EngineConfig, VideoPrefs};
 use std::time::{Duration, Instant};
 
 /// The same numbers on every run, so a failure can be repeated.
@@ -79,6 +79,51 @@ fn damaged_pages_names_and_torrents_are_survived() {
         }
         assert!(slowest.elapsed() < Duration::from_secs(2), "round {round} took {:?}", slowest.elapsed());
     }
+}
+
+/// What the app saved, damaged: it starts all the same, and what is added next works.
+#[test]
+fn a_damaged_list_does_not_keep_the_app_from_starting() {
+    const LIST: &str = r#"{"next_id":4,"speed_limit":1000,"max_active":3,"downloads":[
+{"id":1,"url":"http://127.0.0.1:9/a.bin","final_url":"http://127.0.0.1:9/a.bin","file_name":"a.bin","path":"FOLDER/a.bin","status":"Paused","total":3000000,"splittable":true,"validator":"\"a\"","block_size":1000000,"block_count":3,"blocks":{"progress":{"a":[1000000,5,0]},"complete":false},"added_at":1766000000},
+{"id":2,"url":"magnet:?xt=urn:btih:c12fe1c06bba254a9dc9f519b335aa7c1367a88a","final_url":"","file_name":"t","path":"FOLDER/t","status":{"Failed":"x"},"total":900,"splittable":false,"validator":null,"block_size":100,"block_count":9,"blocks":{"progress":{},"complete":false},"added_at":1766000000,"chosen":[1],"uploaded":7,"files":[["a",500,1],["b",400,0]],"place":"FOLDER/t"},
+{"id":3,"url":"http://127.0.0.1:9/v.mp4","final_url":"http://127.0.0.1:9/v.mp4","file_name":"v.mp4","path":"FOLDER/v.mp4","status":"Completed","total":100,"splittable":true,"validator":"yt:v:a:1","block_size":0,"block_count":2,"blocks":{"progress":{"a":[40,60]},"complete":true},"cuts":[0,40],"added_at":1766000000}],
+"data_used":{"a":5000},"data_key":24324,"data_period":"Month"}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let (state, folder) = (dir.path().join("state"), dir.path().join("downloads"));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    let good = LIST.replace("FOLDER", &folder.to_string_lossy().replace('\\', "/"));
+    let numbers = ["0", "1", "2", "7", "4294967296", "18446744073709551615"];
+    let mut dice = Dice(std::env::var("BG_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(5));
+    let mut whole = 0;
+    for round in 0..150 {
+        let mut text = good.clone().into_bytes();
+        // Mostly wrong numbers, which still read as a list.
+        if dice.roll(4) == 0 {
+            text = dice.damage(&text);
+        } else {
+            for _ in 0..1 + dice.roll(3) {
+                let at: Vec<usize> = (1..text.len()).filter(|i| text[*i].is_ascii_digit() && b":[,".contains(&text[i - 1])).collect();
+                let from = at[dice.roll(at.len())];
+                let to = (from..text.len()).find(|i| !text[*i].is_ascii_digit()).unwrap();
+                text.splice(from..to, numbers[dice.roll(numbers.len())].bytes());
+            }
+        }
+        let shown = String::from_utf8_lossy(&text).into_owned();
+        std::fs::write(state.join("engine.json"), &text).unwrap();
+        let began = Instant::now();
+        let engine = Engine::new(EngineConfig { data_dir: state.clone(), download_dir: folder.clone(), networks: Some(Vec::new()) }).unwrap();
+        whole += (engine.downloads().len() > 1) as u32;
+        engine.networks();
+        engine.resume_all();
+        let new = engine.add("http://127.0.0.1:9/new.bin").unwrap();
+        let ids: Vec<u64> = engine.downloads().iter().map(|d| d.id).collect();
+        assert_eq!(ids.iter().filter(|id| **id == new).count(), 1, "round {round}: {ids:?} from {shown}");
+        drop(engine);
+        assert!(began.elapsed() < Duration::from_secs(5), "round {round} took {:?}: {shown}", began.elapsed());
+    }
+    assert!(whole > 50, "only {whole} lists were read at all");
 }
 
 /// BG_BROKEN_VIDEO names a real video, for a harder try by hand; else only a skeleton is damaged.

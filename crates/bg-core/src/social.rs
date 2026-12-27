@@ -124,6 +124,13 @@ async fn fetch(client: &reqwest::Client, url: &str, only_pages: bool) -> Result<
     Ok(Some((String::from_utf8_lossy(&body).into_owned(), landed)))
 }
 
+/// A post on a site this app has no reader for: without a video named, its page is of no use as a file.
+pub fn unread_site(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else { return false };
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    ["threads.net", "threads.com", "bsky.app", "tumblr.com", "linkedin.com"].iter().any(|site| host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+}
+
 /// The video on a page from any site, when the page names it the way pages do for link
 /// previews and players: `None` when the link is a file and not a page, an empty list when it
 /// is a page with no video named. One plain file where there is one, else a playlist of pieces
@@ -1021,6 +1028,8 @@ mod tests {
         assert_eq!(site("https://pin.it/4xYz"), Some(Site::Pinterest));
         assert_eq!(site("https://www.pinterest.com/pinterest/"), None);
         assert_eq!(site("https://www.instagram.com/reel/Cabc123/?igsh=x"), Some(Site::Instagram));
+        assert!(["https://bsky.app/profile/a/post/1", "https://www.threads.com/@a/post/1", "https://a.tumblr.com/post/1"].into_iter().all(unread_site));
+        assert!(!unread_site("https://notbsky.app/a.zip") && !unread_site("https://example.com/threads.net"));
         assert_eq!(site("https://www.instagram.com/nasa/"), None);
         assert_eq!(site("https://vm.tiktok.com/ZMabc/"), Some(Site::TikTok));
         assert_eq!(site("https://example.com/reel/1"), None);

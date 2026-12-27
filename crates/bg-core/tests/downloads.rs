@@ -848,3 +848,107 @@ fn a_download_keeps_to_the_networks_chosen_for_it() {
     assert_eq!(done.networks, None);
     assert_eq!(brought(&f.engine, id, &all[1].id), 0);
 }
+
+#[test]
+fn all_paused_midway_go_on_together() {
+    let f = fixture();
+    let server = Server::start(3 * MIB);
+    server.behaviour.throttle.store(200_000, Ordering::Relaxed);
+    let engine = engine_in(f.data.path(), f.downloads.path());
+    engine.set_max_active(3);
+    let ids: Vec<u64> = (0..5).map(|n| engine.add(&server.url(&format!("{n}.bin"))).unwrap()).collect();
+    for round in 0..6 {
+        wait_for(&engine, ids[0], 10, "running", |d| d.status == Status::Downloading && d.speed >= 0.0);
+        std::thread::sleep(Duration::from_millis(300 + round * 40));
+        engine.pause_all();
+        // At once in some rounds, while they are still winding down.
+        std::thread::sleep(Duration::from_millis((round % 3) * 200));
+        engine.resume_all();
+    }
+    server.behaviour.throttle.store(0, Ordering::Relaxed);
+    for id in ids {
+        let done = wait_for(&engine, id, 30, "finished", |d| d.status == Status::Completed);
+        assert_eq!(sha_of(&done.path), server.sha());
+    }
+}
+
+#[test]
+fn removing_a_running_download_with_its_files_does_not_hold_the_window_up() {
+    let f = fixture();
+    let server = Server::start(20 * MIB);
+    server.behaviour.throttle.store(300_000, Ordering::Relaxed);
+    let engine = engine_in(f.data.path(), f.downloads.path());
+    for round in 0..15 {
+        let id = engine.add(&server.url(&format!("{round}.bin"))).unwrap();
+        if round % 3 > 0 {
+            wait_for(&engine, id, 10, "running", |d| d.downloaded_bytes > 0);
+        }
+        let began = Instant::now();
+        engine.remove(id, true);
+        assert!(engine.download(id).is_none());
+        engine.downloads();
+        assert!(began.elapsed() < Duration::from_millis(500), "round {round} took {:?}", began.elapsed());
+    }
+}
+
+/// The folder may be read-only, or be deleted under the app: nothing is lost, and "Try again" works.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_closed_or_gone_costs_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    let server = Server::start(4 * MIB);
+    let (data, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let folder = folder.path().join("in");
+    std::fs::create_dir_all(&folder).unwrap();
+    let engine = engine_in(data.path(), &folder);
+    let failed = |id| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while engine.download(id).unwrap().status.is_active() || engine.download(id).unwrap().status == Status::Queued {
+            assert!(Instant::now() < deadline, "it neither failed nor ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let Status::Failed(why) = engine.download(id).unwrap().status else { panic!("{:?}", engine.download(id)) };
+        assert!(!why.contains("os error"), "{why}");
+    };
+    // (Who runs the tests as root may write everywhere.)
+    mode(&folder, 0o500);
+    if std::fs::write(folder.join("x"), "").is_err() {
+        let id = engine.add(&server.url("a.bin")).unwrap();
+        failed(id);
+        mode(&folder, 0o700);
+        engine.resume(id);
+        assert_eq!(sha_of(&wait_for(&engine, id, 20, "completion", |v| v.status == Status::Completed).path), server.sha());
+    }
+    mode(&folder, 0o700);
+    server.behaviour.throttle.store(400_000, Ordering::Relaxed);
+    let id = engine.add(&server.url("b.bin")).unwrap();
+    wait_for(&engine, id, 20, "some progress", |v| v.downloaded_bytes > MIB as u64);
+    std::fs::remove_dir_all(&folder).unwrap();
+    server.behaviour.throttle.store(0, Ordering::Relaxed);
+    failed(id);
+    engine.resume(id);
+    assert_eq!(sha_of(&wait_for(&engine, id, 20, "completion", |v| v.status == Status::Completed).path), server.sha());
+}
+
+/// "Delete all" right before the app is closed: the files are gone all the same.
+#[test]
+fn files_deleted_just_before_closing_are_gone() {
+    let (data, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for round in 0..20 {
+        let list: Vec<String> = (1..=200)
+            .map(|id| {
+                let path = folder.path().join(format!("{id}.bin"));
+                std::fs::write(&path, b"abc").unwrap();
+                format!(r#"{{"id":{id},"url":"http://127.0.0.1:9/{id}","final_url":"","file_name":"{id}.bin","path":{:?},"status":"Completed","total":3,"splittable":true,"validator":null,"block_size":1000000,"block_count":1,"blocks":{{"progress":{{}},"complete":true}},"added_at":1766000000}}"#, path.to_str().unwrap())
+            })
+            .collect();
+        std::fs::write(data.path().join("engine.json"), format!(r#"{{"next_id":201,"speed_limit":null,"downloads":[{}]}}"#, list.join(","))).unwrap();
+        let engine = engine_in(data.path(), folder.path());
+        let ids: Vec<u64> = engine.downloads().iter().map(|d| d.id).collect();
+        assert_eq!(ids.len(), 200);
+        engine.remove_all(&ids, true);
+        drop(engine);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "round {round}");
+    }
+}

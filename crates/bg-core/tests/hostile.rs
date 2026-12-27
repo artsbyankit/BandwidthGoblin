@@ -370,3 +370,26 @@ fn names_as_servers_really_write_them() {
         assert_eq!(engine.download(id).unwrap().file_name, name);
     }
 }
+
+/// Every connection that is open when the network changes goes silent; new ones work.
+#[tokio::test]
+async fn a_connection_that_died_unnoticed_is_not_used_again_later() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                // One answer, and then nothing more, without closing.
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                std::thread::sleep(Duration::from_secs(60));
+            });
+        }
+    });
+    let client = bandwidthgoblin_core::net::client_for(None).unwrap();
+    let link = format!("http://{address}/");
+    assert_eq!(client.get(&link).send().await.unwrap().text().await.unwrap(), "ok");
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let again = tokio::time::timeout(Duration::from_secs(5), client.get(&link).send()).await;
+    assert!(again.is_ok_and(|answer| answer.is_ok()), "it asked on the dead connection");
+}

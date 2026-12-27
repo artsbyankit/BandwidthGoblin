@@ -404,6 +404,8 @@ pub struct App {
     pub shown_speed: f64,
     /// The time this frame, and until when a one-off animation still needs frames.
     pub now: f64,
+    /// When the frame before this one was drawn.
+    before: f64,
     /// The time since the frame before.
     pub dt: f32,
     pub anim_until: f64,
@@ -459,6 +461,8 @@ pub struct App {
     chart_id: Option<DownloadId>,
     /// The selected download's speed, sampled twice a second like the big total.
     pub shown_dl_speed: f64,
+    /// The widest picture the graphics card takes.
+    card_allows: Option<usize>,
     pub actions: Vec<Action>,
     pub mark: egui::TextureHandle,
     dark_applied: Option<bool>,
@@ -477,6 +481,10 @@ fn home() -> PathBuf {
 pub fn data_dir() -> PathBuf {
     if let Some(dir) = crate::dev_var("BG_DATA_DIR") {
         return dir.into();
+    }
+    // A test that didn't name a folder of its own must never open the user's.
+    if cfg!(test) {
+        panic!("a test needs BG_DATA_DIR");
     }
     // Its own folder, so it never touches the Electron app's data.
     if cfg!(target_os = "macos") {
@@ -613,6 +621,7 @@ impl App {
             join_grown: 0.0,
             shown_speed: 0.0,
             now: 0.0,
+            before: 0.0,
             dt: 0.0,
             anim_until: 0.0,
             rise_until: Default::default(),
@@ -647,6 +656,7 @@ impl App {
             about_from_settings: false,
             chart_id: None,
             shown_dl_speed: 0.0,
+            card_allows: None,
             actions: Vec::new(),
             mark,
             dark_applied: None,
@@ -1037,11 +1047,12 @@ impl App {
     /// rolls in (see `draw::roll_word`). Returns where the word sits.
     #[allow(clippy::too_many_arguments)]
     pub fn word(&mut self, p: &Painter, key: &'static str, text: &str, x: f32, align: f32, cy: f32, size: f32, weight: Weight, spacing: f32, color: Color32) -> Rect {
-        let (now, motion) = (self.now, self.motion());
+        let (now, before, motion) = (self.now, self.before, self.motion());
         let roll = self.words.entry(key).or_insert_with(|| Roll { from: String::new(), to: String::new(), at: now, seen: 0.0 });
         roll.set(text, now);
         // Seen again after a while away (another layout showed in its place): it arrives afresh.
-        if now - roll.seen > 0.25 && roll.seen > 0.0 {
+        // (Not when the window itself rested: then it was there in the frame before.)
+        if now - roll.seen > 0.25 && roll.seen > 0.0 && roll.seen < before {
             roll.from.clear();
             roll.at = now;
         }
@@ -1187,7 +1198,9 @@ impl App {
                         let _ = std::fs::remove_file(data_dir().join(left));
                     }
                     // Torrent files go back to nobody (macOS has no way to do that).
-                    crate::opens::forget();
+                    if !cfg!(test) {
+                        crate::opens::forget();
+                    }
                     (self.page, self.selected, self.confirm) = (None, None, None);
                 }
                 Action::ToggleNetwork(id) if self.settings.ask_networks && !self.settings.known_networks.contains(&id) => {
@@ -1301,7 +1314,7 @@ impl App {
                     }
                 },
                 Action::PickTorrent => {
-                    if self.torrent_pick.is_none() {
+                    if self.torrent_pick.is_none() && !cfg!(test) {
                         self.torrent_pick = Some(Box::pin(rfd::AsyncFileDialog::new().add_filter("Torrent", &["torrent"]).pick_file()));
                     }
                 }
@@ -1621,7 +1634,7 @@ impl App {
     /// Opens the folder picker; the answer comes later (see `folder_picked`), so the window
     /// goes on meanwhile.
     fn pick_folder(&mut self, for_draft: bool) {
-        if self.folder_pick.is_none() {
+        if self.folder_pick.is_none() && !cfg!(test) {
             self.folder_pick = Some((Box::pin(rfd::AsyncFileDialog::new().set_directory(self.engine.download_dir()).pick_folder()), for_draft));
         }
     }
@@ -1731,7 +1744,7 @@ impl App {
                 x = at.right() + 14.0;
             }
             draw::text_ex(p, pos2(x, row.center().y - 10.0), Align2::LEFT_CENTER, &found.title, 13.0, Weight::Medium, pal.ink, 0.0, row.right() - x);
-            let about: Vec<String> = found.size.map(crate::fmt::size).into_iter().chain(found.from.clone()).collect();
+            let about: Vec<String> = found.size.map(crate::fmt::size).into_iter().chain(found.page.then(|| "Web page".to_string())).chain(found.from.clone()).collect();
             draw::text_ex(p, pos2(x, row.center().y + 11.0), Align2::LEFT_CENTER, &about.join(" · "), 11.5, Weight::Medium, pal.muted, 0.0, row.right() - x);
             let said = ui.interact(row, egui::Id::unique("new-preview"), Sense::hover());
             said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{}, {}", found.title, about.join(", "))));
@@ -2048,7 +2061,7 @@ impl App {
             let cy = row_for(p, "Torrent files", &note, wide + 16.0);
             if let Some(label) = button {
                 let at = Rect::from_min_size(pos2(r.right() - wide, cy - 13.0), vec2(wide, 26.0));
-                if pill_button(ui, p, at, label, 11.5, None, Some(pal.line), pal.ink, "set-torrents", true).clicked() {
+                if pill_button(ui, p, at, label, 11.5, None, Some(pal.line), pal.ink, "set-torrents", true).clicked() && !cfg!(test) {
                     // Shown from what the system says next, so a failure isn't passed off as done.
                     let done = if self.opener.0 == Opener::Us { crate::opens::release() } else { crate::opens::claim() };
                     if let Err(why) = done {
@@ -2357,7 +2370,20 @@ impl App {
     }
 }
 
+/// The widest picture asked for. egui keeps the letters it has drawn in one as wide as the graphics
+/// card allows, which took 128 MB on a Mac; it need only hold a picture of the whole window.
+fn widest_picture(allowed: Option<usize>, window: egui::Vec2) -> usize {
+    (window.max_elem().max(0.0) as usize).next_power_of_two().max(4096).min(allowed.unwrap_or(4096))
+}
+
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // (Told by eframe once at the start, not with every frame.)
+        self.card_allows = input.max_texture_side.or(self.card_allows);
+        let window = input.screen_rect.unwrap_or_else(|| ctx.content_rect()).size() * ctx.pixels_per_point();
+        input.max_texture_side = Some(widest_picture(self.card_allows, window));
+    }
+
     /// Runs before each frame, and also while the window is minimised or hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         const EVERY: Duration = Duration::from_millis(500);
@@ -2376,7 +2402,7 @@ impl eframe::App for App {
         let budget = Duration::from_secs_f64(1.0 / fps);
         // A hard cap: frames asked for early (mouse movement, say) wait their turn.
         let since = self.last_frame.elapsed();
-        if since + Duration::from_micros(700) < budget {
+        if since + Duration::from_micros(700) < budget && !cfg!(test) {
             std::thread::sleep(budget - since - Duration::from_micros(500));
         }
         self.last_frame = Instant::now();
@@ -2386,7 +2412,7 @@ impl eframe::App for App {
         // The real gap since the last frame: egui's steadier figure assumes 60 a second whenever
         // a frame was asked for later rather than at once, which would slow every animation.
         let (now, dt) = ctx.input(|i| (i.time, i.unstable_dt.min(0.05)));
-        self.now = now;
+        self.before = std::mem::replace(&mut self.now, now);
         self.dt = dt;
         self.refresh(&ctx, now);
         // BG_PAGE (dev): open the first download's page, for pictures.
@@ -2807,6 +2833,10 @@ pub fn round_button(ui: &egui::Ui, p: &Painter, center: Pos2, radius: f32, fill:
 /// Shows a file in Finder / Explorer / the file manager.
 fn reveal(path: &Path) {
     use std::process::Command;
+    // (The test that clicks everywhere opens nothing on the computer it runs on.)
+    if cfg!(test) {
+        return;
+    }
     // An unfinished download is still its part file; failing both, the folder itself.
     let mut part = path.as_os_str().to_owned();
     part.push(".bgpart");
@@ -2855,6 +2885,129 @@ mod tests {
         let mut s: Settings = serde_json::from_str(json).unwrap();
         s.tidy();
         s
+    }
+
+    /// Clicks, keys, scrolling and sizes at random on every screen: nothing may crash or hang.
+    /// `BG_SEED=n` and `BG_FRAMES=n` try another, longer run.
+    #[test]
+    fn clicking_everywhere_does_no_harm() {
+        let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+        let (seed, frames) = (number("BG_SEED", 1), number("BG_FRAMES", 1500));
+        let dir = std::env::temp_dir().join(format!("bandwidthgoblin-clicks-{}", std::process::id()));
+        let (state, folder) = (dir.join("state"), dir.join("downloads"));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("done.mp4"), [0u8; 100]).unwrap();
+        // Safety: this is the only test here that reads or sets these.
+        unsafe {
+            std::env::set_var("BG_DATA_DIR", &state);
+            std::env::set_var("BG_DOWNLOAD_DIR", &folder);
+        }
+        let at = folder.to_string_lossy().replace('\\', "/");
+        let one = |id: u32, name: &str, status: &str, total: &str, more: &str| format!(r#"{{"id":{id},"url":"http://127.0.0.1:9/{id}","final_url":"http://127.0.0.1:9/{id}","file_name":"{name}","path":"{at}/{name}","status":{status},"total":{total},"splittable":true,"validator":null,"block_size":1000000,"block_count":3,"blocks":{{"progress":{{"en0":[1000000,5,0]}},"complete":false}},"added_at":1766000000{more}}}"#);
+        let list = [
+            one(1, "a.bin", r#""Paused""#, "3000000", ""),
+            one(2, "\u{202E}مرحبا 你好 नमस्ते 👩‍👩‍👧 a very long name that goes on and on and on.mkv", r#"{"Failed":"The server didn't answer, and this is a long story about why it did not"}"#, "3000000", ""),
+            one(3, "done.mp4", r#""Completed""#, "3000000", ""),
+            one(4, "Season", r#""Paused""#, "3000000", r#","files":[["Season/One.mkv",1500000,5],["Season/Two.mkv",1500000,0]],"chosen":[1],"uploaded":9"#),
+            one(5, "x", r#""Queued""#, "3000000", ""),
+        ];
+        let more = (6..=number("BG_ROWS", 5) as u32).map(|id| one(id, &format!("file number {id}.mkv"), [r#""Paused""#, r#""Completed""#][id as usize % 2], "3000000", ""));
+        let list: Vec<String> = list.into_iter().chain(more).collect();
+        std::fs::write(state.join("engine.json"), format!(r#"{{"next_id":100000,"speed_limit":null,"max_active":2,"downloads":[{}]}}"#, list.join(","))).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone())).unwrap();
+        assert_eq!(app.engine.downloads().len(), list.len());
+        let mut times = Vec::new();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut dice = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut roll = move |sides: u64| {
+            dice ^= dice << 13;
+            dice ^= dice >> 7;
+            dice ^= dice << 17;
+            (dice >> 11) % sides
+        };
+        // Says so when a frame never ends, as a test alone would only hang.
+        let turn = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let watched = turn.clone();
+        std::thread::spawn(move || {
+            let mut seen = u64::MAX;
+            loop {
+                std::thread::sleep(Duration::from_secs(20));
+                let now = watched.load(Ordering::Relaxed);
+                if now == frames {
+                    return;
+                }
+                if now == seen {
+                    eprintln!("seed {seed}: the window hangs in frame {now}");
+                    std::process::abort();
+                }
+                seen = now;
+            }
+        });
+        let (mut size, mut mouse, mut down, mut screens) = (vec2(1100.0, 720.0), pos2(1.0, 1.0), 0, std::collections::BTreeSet::new());
+        let mut last = String::new();
+        for n in 0..frames {
+            turn.store(n, Ordering::Relaxed);
+            let mut events = Vec::new();
+            if down > 0 {
+                down -= 1;
+                if down == 0 {
+                    events.push(egui::Event::PointerButton { pos: mouse, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+                }
+            } else {
+                match roll(24) {
+                    0..=11 => {
+                        mouse = pos2(roll(size.x as u64) as f32, roll(size.y as u64) as f32);
+                        events.push(egui::Event::PointerMoved(mouse));
+                        events.push(egui::Event::PointerButton { pos: mouse, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+                        // Now and then held, as "hold to cancel" wants it.
+                        down = if roll(8) == 0 { 90 } else { 2 };
+                    }
+                    12 | 13 => events.push(egui::Event::MouseWheel { source: egui::MouseWheelSource::Wheel, unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, roll(900) as f32 - 450.0), phase: egui::TouchPhase::Move, modifiers: Default::default() }),
+                    14..=17 => {
+                        use egui::Key;
+                        let key = [Key::Tab, Key::Tab, Key::Tab, Key::Enter, Key::Space, Key::Escape, Key::ArrowDown, Key::ArrowUp, Key::Backspace, Key::A, Key::N, Key::Comma][roll(12) as usize];
+                        let modifiers = if roll(3) == 0 { egui::Modifiers::COMMAND } else { Default::default() };
+                        events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+                        events.push(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
+                    }
+                    18 => events.push(egui::Event::Text(["9", "0", "-", "é", "😀", "\u{202E}", "."][roll(7) as usize].into())),
+                    19 => events.push(egui::Event::Paste(["http://127.0.0.1:9/new.bin", "not a link", "http://127.0.0.1:9/1 http://127.0.0.1:9/2\nhttp://127.0.0.1:9/3"][roll(3) as usize].into())),
+                    20 if roll(6) == 0 => size = [vec2(1100.0, 720.0), vec2(380.0, 560.0), vec2(720.0, 480.0), vec2(1900.0, 1100.0), vec2(300.0, 300.0)][roll(5) as usize],
+                    _ => {}
+                }
+            }
+            if !events.is_empty() {
+                last = format!("{events:?} at {size:?}");
+            }
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(n as f64 / 30.0), focused: true, events, ..Default::default() };
+            let began = Instant::now();
+            let mut out = ctx.run_ui(input, |ui| {
+                eframe::App::logic(&mut app, &ctx, &mut frame);
+                eframe::App::ui(&mut app, ui, &mut frame);
+            });
+            out.textures_delta.clear();
+            ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+            times.push(began.elapsed());
+            assert!(began.elapsed() < Duration::from_secs(3), "seed {seed}, frame {n} took {:?} after {last}", began.elapsed());
+            screens.insert(format!("{} {} {}", app.sheet as u8, app.page.is_some(), app.settings_page));
+        }
+        turn.store(frames, Ordering::Relaxed);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+        times.sort();
+        eprintln!("screens seen: {screens:?}; a frame took {:?}, one in a hundred over {:?}, the longest {:?}", times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]);
+        assert!(screens.len() > 2, "it only ever saw {screens:?}");
+    }
+
+    #[test]
+    fn letters_take_no_more_room_than_they_need() {
+        assert_eq!(widest_picture(Some(16384), vec2(2200.0, 1440.0)), 4096);
+        // A window on a very large screen still fits in one picture.
+        assert_eq!(widest_picture(Some(16384), vec2(7680.0, 4320.0)), 8192);
+        assert_eq!(widest_picture(Some(2048), vec2(7680.0, 4320.0)), 2048);
     }
 
     #[test]

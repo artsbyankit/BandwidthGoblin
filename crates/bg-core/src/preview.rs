@@ -24,6 +24,9 @@ pub struct Found {
     pub from: Option<String>,
     /// A file's size, when the server says it.
     pub size: Option<u64>,
+    /// A web page that names no video, on a site the app has no reader for: downloading it saves
+    /// the page itself, or says that the site can't be read.
+    pub page: bool,
     pub picture: Option<Picture>,
 }
 
@@ -79,12 +82,13 @@ async fn look_at(client: &reqwest::Client, link: &str, url: &url::Url, spent: &A
             title: line(answer["title"].as_str()?)?,
             from: answer["author_name"].as_str().and_then(line),
             size: None,
+            page: false,
             picture: picture(client, thumbnail, spent).await,
         });
     }
     let seen = crate::probe::probe(client, link).await.ok()?;
     if !seen.html {
-        return Some(Found { title: line(&seen.file_name)?, from: url.host_str().map(str::to_owned), size: seen.total_bytes, picture: None });
+        return Some(Found { title: line(&seen.file_name)?, from: url.host_str().map(str::to_owned), size: seen.total_bytes, page: false, picture: None });
     }
     // The tags are in the page's head: no more of it is read than that takes.
     let page = read(client, link, 512 << 10, false, spent).await?;
@@ -93,7 +97,8 @@ async fn look_at(client: &reqwest::Client, link: &str, url: &url::Url, spent: &A
     let shown = tag(&page, "og:image").or_else(|| tag(&page, "twitter:image"));
     // (Its own place, after any redirects: a picture's address can be relative to that.)
     let shown = shown.and_then(|p| url::Url::parse(&seen.final_url).ok()?.join(&p).ok()).filter(|p| p.scheme() == "https" && !crate::net::inside(p));
-    Some(Found { title, from: tag(&page, "og:site_name").or_else(|| url.host_str().map(str::to_owned)), size: None, picture: picture(client, shown.map(String::from), spent).await })
+    let plain = crate::social::site(link).is_none() && !crate::hls::reads(link) && crate::social::page_files(&page, &seen.final_url).is_empty();
+    Some(Found { title, page: plain, from: tag(&page, "og:site_name").or_else(|| url.host_str().map(str::to_owned)), size: None, picture: picture(client, shown.map(String::from), spent).await })
 }
 
 /// Reads up to `most` bytes; `None` for an error, or for more than that when `whole` is wanted.
