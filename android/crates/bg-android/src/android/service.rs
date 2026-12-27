@@ -126,7 +126,14 @@ pub fn init(env: &mut JNIEnv, activity: &JObject, list: Option<std::path::PathBu
     let name = env.new_string(MAIN).ok()?;
     let main = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)]).ok()?.l().ok()?;
     let main = JClass::from(main);
-    env.register_native_methods(&main, &[NativeMethod { name: "newIntent".into(), sig: "()V".into(), fn_ptr: new_intent as *mut _ }]).ok()?;
+    env.register_native_methods(
+        &main,
+        &[
+            NativeMethod { name: "newIntent".into(), sig: "()V".into(), fn_ptr: new_intent as *mut _ },
+            NativeMethod { name: "activityResult".into(), sig: "(IILandroid/content/Intent;)V".into(), fn_ptr: activity_result as *mut _ },
+        ],
+    )
+    .ok()?;
     let activity = env.new_global_ref(activity).ok()?;
     let _ = JVM.set(Jvm { vm, app, activity, list });
     Some(())
@@ -219,6 +226,27 @@ extern "system" fn new_intent(_env: JNIEnv, _this: JObject) {
     NEW_INTENT.store(true, std::sync::atomic::Ordering::SeqCst);
     if let Some(wake) = WAKE.get() {
         wake();
+    }
+}
+
+/// The request code of the file picker the app opens for a .torrent file.
+pub const PICK_TORRENT: i32 = 0x4247;
+/// The file the picker came back with (a content:// uri), until the next frame takes it.
+pub static PICKED: Mutex<Option<GlobalRef>> = Mutex::new(None);
+
+extern "system" fn activity_result(mut env: JNIEnv, _this: JObject, request: jint, result: jint, data: JObject) {
+    // RESULT_OK = -1.
+    if request != PICK_TORRENT || result != -1 || data.is_null() {
+        return;
+    }
+    let uri = env.call_method(&data, "getData", "()Landroid/net/Uri;", &[]).ok().and_then(|v| v.l().ok()).filter(|u| !u.is_null());
+    cleared(&mut env);
+    if let Some(uri) = uri.and_then(|u| env.new_global_ref(u).ok()) {
+        *PICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(uri);
+        NEW_INTENT.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(wake) = WAKE.get() {
+            wake();
+        }
     }
 }
 

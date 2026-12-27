@@ -1,5 +1,18 @@
 # What changed
 
+## 2.1.1
+
+Torrent files on Android. The computer versions are the same as 2.1.0. Your list and settings are kept.
+
+### Fixed
+
+- **Android: tapping a `.torrent` file** in Files didn't offer BandwidthGoblin. It does now, and the file
+  opens in New download with its name. (Magnet links already worked.)
+
+### New
+
+- **Android: a "File" button** beside Paste in New download, to pick a `.torrent` file from the phone.
+
 ## 2.1.0
 
 BandwidthGoblin comes to Android, and the window on Windows no longer lags. Your list and settings

@@ -206,6 +206,78 @@ pub fn view_in(env: &mut JNIEnv, ctx: &JObject, url: &str, package: Option<&str>
     shown == Some(true)
 }
 
+/// The biggest .torrent file taken in (real ones are a few hundred KB at most).
+const TORRENT_MAX: usize = 32 << 20;
+
+/// Copies a .torrent file another app opened (a content:// or file:// uri) into the app's cache,
+/// keeping its name; the path of the copy. None if it can't be read, is empty or too big.
+pub fn copy_torrent(env: &mut JNIEnv, ctx: &JObject, uri: &JObject) -> Option<std::path::PathBuf> {
+    let out = (|| {
+        let resolver = env.call_method(ctx, "getContentResolver", "()Landroid/content/ContentResolver;", &[]).ok()?.l().ok()?;
+        // Its name, as the other app gives it (OpenableColumns.DISPLAY_NAME), else the uri's last part.
+        let mut name = None;
+        let col = env.new_string("_display_name").ok()?;
+        let cols = env.new_object_array(1, "java/lang/String", &col).ok()?;
+        let null = JObject::null();
+        if let Ok(cursor) = env.call_method(&resolver, "query", "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;", &[JValue::Object(uri), JValue::Object(&cols), JValue::Object(&null), JValue::Object(&null), JValue::Object(&null)]).and_then(|c| c.l()) {
+            if !cursor.is_null() {
+                if env.call_method(&cursor, "moveToFirst", "()Z", &[]).ok().and_then(|v| v.z().ok()) == Some(true) {
+                    if let Ok(s) = env.call_method(&cursor, "getString", "(I)Ljava/lang/String;", &[JValue::Int(0)]).and_then(|v| v.l()) {
+                        name = string(env, s);
+                    }
+                }
+                let _ = env.call_method(&cursor, "close", "()V", &[]);
+            }
+        }
+        failed(env);
+        if name.is_none() {
+            let last = env.call_method(uri, "getLastPathSegment", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+            name = string(env, last);
+        }
+        let mut name: String = name.unwrap_or_default().chars().filter(|c| !matches!(c, '/' | '\\' | '\0')).collect();
+        if name.trim().is_empty() || name.starts_with('.') {
+            name = format!("opened{name}");
+        }
+        if !name.to_ascii_lowercase().ends_with(".torrent") {
+            name.push_str(".torrent");
+        }
+        // The bytes, a piece at a time.
+        let input = env.call_method(&resolver, "openInputStream", "(Landroid/net/Uri;)Ljava/io/InputStream;", &[JValue::Object(uri)]).ok()?.l().ok()?;
+        if input.is_null() {
+            return None;
+        }
+        let buf = env.new_byte_array(64 * 1024).ok()?;
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut chunk = vec![0i8; 64 * 1024];
+        loop {
+            let n = env.call_method(&input, "read", "([B)I", &[JValue::Object(&buf)]).ok()?.i().ok()?;
+            if n < 0 {
+                break;
+            }
+            env.get_byte_array_region(&buf, 0, &mut chunk[..n as usize]).ok()?;
+            bytes.extend(chunk[..n as usize].iter().map(|b| *b as u8));
+            if bytes.len() > TORRENT_MAX {
+                let _ = env.call_method(&input, "close", "()V", &[]);
+                return None;
+            }
+        }
+        let _ = env.call_method(&input, "close", "()V", &[]);
+        // A torrent file is a bencoded dictionary: it starts with 'd'.
+        if bytes.first() != Some(&b'd') {
+            return None;
+        }
+        let cache = env.call_method(ctx, "getCacheDir", "()Ljava/io/File;", &[]).ok()?.l().ok()?;
+        let cache = env.call_method(&cache, "getAbsolutePath", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+        let dir = std::path::PathBuf::from(string(env, cache)?).join("opened");
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(name);
+        std::fs::write(&path, &bytes).ok()?;
+        Some(path)
+    })();
+    failed(env);
+    out
+}
+
 /// KetChi, the movie app.
 pub const KETCHI: &str = "app.ketchi";
 

@@ -93,6 +93,22 @@ fn classes() -> Vec<Class> {
                     }),
                 },
                 native(&main, "newIntent", "V", &[]),
+                // A file picked for the app (a .torrent): passed to the Rust side.
+                Def {
+                    method: mref(&main, "onActivityResult", "V", &["I", "I", intent]),
+                    access: ACC_PUBLIC,
+                    code: Some(Code {
+                        registers: 4,
+                        ins: 4,
+                        outs: 4,
+                        insns: vec![
+                            Insn::Invoke { op: 0x6f, method: mref(native_activity, "onActivityResult", "V", &["I", "I", intent]), regs: vec![0, 1, 2, 3] },
+                            Insn::Invoke { op: 0x6e, method: mref(&main, "activityResult", "V", &["I", "I", intent]), regs: vec![0, 1, 2, 3] },
+                            Insn::ReturnVoid,
+                        ],
+                    }),
+                },
+                native(&main, "activityResult", "V", &["I", "I", intent]),
             ],
         },
         Class {

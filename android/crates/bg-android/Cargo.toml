@@ -76,6 +76,26 @@ categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSA
 scheme = "bandwidthgoblin"
 host = "add"
 
+# A .torrent file opened from Files, a browser's downloads or a chat app. By type (what most apps
+# send), and by name for plain file links.
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.VIEW"]
+categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"]
+[[package.metadata.android.application.activity.intent_filter.data]]
+scheme = "content"
+mime_type = "application/x-bittorrent"
+[[package.metadata.android.application.activity.intent_filter.data]]
+scheme = "file"
+mime_type = "application/x-bittorrent"
+
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.VIEW"]
+categories = ["android.intent.category.DEFAULT"]
+[[package.metadata.android.application.activity.intent_filter.data]]
+scheme = "file"
+host = "*"
+path_pattern = ".*\\.torrent"
+
 # Only what is needed. Later perhaps: CHANGE_NETWORK_STATE (requestNetwork for mobile data
 # while Wi-Fi is on).
 [[package.metadata.android.uses_permission]]

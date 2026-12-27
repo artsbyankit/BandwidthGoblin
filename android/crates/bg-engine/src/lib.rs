@@ -5,7 +5,7 @@
 
 use bandwidthgoblin_core::{EngineConfig, NetworkKind};
 /// For the phone's own threads that hold the shared engine (see `CoreBackend::engine`).
-pub use bandwidthgoblin_core::{Engine, Status};
+pub use bandwidthgoblin_core::{torrent_file_link, Engine, Status};
 use bg_ui::model::{Backend, Found, Id, Item, Kind, NetInfo, NetKind, PlatformNet, Preview, St};
 use bg_ui::prefs::Prefs;
 use std::collections::HashMap;

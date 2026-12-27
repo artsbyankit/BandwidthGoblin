@@ -349,6 +349,11 @@ pub trait Host {
     fn ask_notifications(&mut self) {}
     /// Opens a web page in the phone's browser.
     fn open_url(&mut self, _url: &str) {}
+    /// The phone's file picker can choose a .torrent file (it comes back like a shared link).
+    fn can_pick_torrent(&self) -> bool {
+        false
+    }
+    fn pick_torrent(&mut self) {}
     /// Opens a page in Firefox itself (the extension installs from there); without Firefox,
     /// offers Firefox in the phone's app store instead.
     fn open_in_firefox(&mut self, url: &str) {

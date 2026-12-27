@@ -1,6 +1,6 @@
 # What works, and what is in progress
 
-As of version 2.1.0. "Works" means it was run for real on a Mac, not only in the automatic tests. Android has its own table at the end.
+As of version 2.1.1. "Works" means it was run for real on a Mac, not only in the automatic tests. Android has its own table at the end.
 
 What comes next is in the [plan](ROADMAP.md).
 
@@ -75,6 +75,7 @@ If you try something marked 🟡, please [say how it went](https://github.com/ar
 | Wi-Fi and mobile data on one download, a data limit for each | ✅ | |
 | Downloads with the screen off; waiting for the internet and going on | ✅ | |
 | Links shared from other apps, magnet links, notifications | ✅ | |
+| Opening a `.torrent` file from Files, or picking one in the app | ✅ | from a chat app or a browser not tried |
 | Light and dark, sideways, large text | ✅ | |
 | Public posts on X, Facebook, Reddit and Pinterest; Dailymotion, Twitch, TikTok | 🟡 | same engine as on the computer, not tried on the phone |
 | Tablets and folding phones | 🟡 | only in simulated sizes |

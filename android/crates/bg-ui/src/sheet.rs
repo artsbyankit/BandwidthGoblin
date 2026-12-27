@@ -574,19 +574,24 @@ impl Sheet {
             pos2(field.right() - bw - 8.0, field.center().y - 18.0),
             vec2(bw, 36.0),
         );
+        // Beside Paste, a .torrent file from the phone (where the phone has a file picker).
+        let file_button = (!has && host.can_pick_torrent()).then(|| button.translate(vec2(-(64.0 + 6.0), 0.0)).with_max_x(button.left() - 6.0));
+        let text_end = file_button.map_or(button.left(), |b| b.left());
+        let picked_name = link::file_name(&self.url);
         let edit = egui::TextEdit::singleline(&mut self.url)
             .frame(egui::Frame::NONE)
             .hint_text("Paste a link")
             .font(crate::font(15.0, Weight::Medium))
             .text_color(pal.ink)
-            .desired_width(button.left() - field.left() - 24.0);
-        let response = ui.put(
-            Rect::from_min_max(
-                pos2(field.left() + 14.0, field.top() + 8.0),
-                pos2(button.left() - 8.0, field.bottom() - 8.0),
-            ),
-            edit,
-        );
+            .desired_width(text_end - field.left() - 24.0);
+        // An opened or picked .torrent file shows as its name (the path is the app's own copy).
+        let text_rect = Rect::from_min_max(pos2(field.left() + 14.0, field.top() + 8.0), pos2(text_end - 8.0, field.bottom() - 8.0));
+        let response = if let Some(name) = &picked_name {
+            draw::text_ex(&p, pos2(text_rect.left() + 2.0, field.center().y), Align2::LEFT_CENTER, name, 15.0, Weight::Medium, pal.ink, 0.0, text_rect.width());
+            ui.allocate_rect(text_rect, Sense::hover())
+        } else {
+            ui.put(text_rect, edit)
+        };
         // Kept in sight above the keyboard while typing.
         if response.has_focus() && (response.gained_focus() || response.changed()) {
             response.scroll_to_me(Some(egui::Align::Center));
@@ -642,6 +647,11 @@ impl Sheet {
             if !links.is_empty() {
                 self.url = links.remove(0);
                 self.more = links;
+            }
+        }
+        if let Some(b) = file_button {
+            if ui::pill(ui, &pal, b, "File", 13.0, PillStyle::Outline, true, "sheet-file", cx.motion).clicked() {
+                host.pick_torrent();
             }
         }
         y += 52.0;
@@ -792,10 +802,10 @@ impl Sheet {
             let link_now = self.link();
             let host = crate::brand::host(&link_now).to_owned();
             // A channel that only repeats the site's name ("Instagram · Instagram") says nothing.
-            let site = match channel.filter(|c| !c.eq_ignore_ascii_case(label) && !c.eq_ignore_ascii_case(&host) && !label.to_ascii_lowercase().starts_with(&c.to_ascii_lowercase())) {
+            let site = if link::file_name(&link_now).is_some() { format!("{label} · file on this phone") } else { match channel.filter(|c| !c.eq_ignore_ascii_case(label) && !c.eq_ignore_ascii_case(&host) && !label.to_ascii_lowercase().starts_with(&c.to_ascii_lowercase())) {
                 Some(c) => format!("{label} · {c}"),
                 None => format!("{label} · {host}"),
-            };
+            } };
             draw::text_ex(
                 &p,
                 pos2(l, y + 8.0),

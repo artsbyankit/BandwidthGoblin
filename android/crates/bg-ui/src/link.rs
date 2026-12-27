@@ -14,6 +14,8 @@ pub fn find(text: &str) -> Option<&str> {
         .map(|w| w.trim_start_matches(['(', '"', '\'', '<']))
         .find(|w| {
             w.starts_with("https://") || w.starts_with("http://") || w.starts_with("magnet:?")
+                // A .torrent file the user opened or picked (the engine reads only those).
+                || w.starts_with("file://") && w.to_ascii_lowercase().ends_with(".torrent")
         })
         .map(trim_link)
 }
@@ -128,7 +130,18 @@ pub fn kind(url: &str) -> Option<Kind> {
 
 /// A name to show until the engine knows the real one: the file name for a direct link,
 /// otherwise the site.
+/// The name of a file the user opened or picked (a file:// link), as its own app named it.
+pub fn file_name(url: &str) -> Option<String> {
+    let path = url.strip_prefix("file://")?;
+    path.rsplit('/').next().filter(|n| !n.is_empty()).map(decode)
+}
+
 pub fn guess_name(url: &str) -> String {
+    // An opened .torrent file: its name, without the ending.
+    if let Some(name) = file_name(url) {
+        let stem = name.strip_suffix(".torrent").or_else(|| name.strip_suffix(".TORRENT")).unwrap_or(&name);
+        return stem.to_owned();
+    }
     if let Some(dn) = url.split(['?', '&']).find_map(|p| p.strip_prefix("dn=")) {
         return decode(dn).replace('+', " ");
     }
@@ -233,5 +246,11 @@ mod decode_tests {
     fn finds_every_link_once() {
         let t = "a https://x.com/1 b https://x.com/2, https://x.com/1\nmagnet:?xt=urn:btih:abc";
         assert_eq!(super::find_all(t), ["https://x.com/1", "https://x.com/2", "magnet:?xt=urn:btih:abc"]);
+    }
+
+    #[test]
+    fn opened_torrent_files_are_links() {
+        assert_eq!(super::find("file:///data/user/0/x/cache/opened/sintel.torrent"), Some("file:///data/user/0/x/cache/opened/sintel.torrent"));
+        assert_eq!(super::find("file:///sdcard/notes.txt"), None);
     }
 }

@@ -314,6 +314,15 @@ impl Host for AndroidHost {
             return None;
         }
         self.shared_at = Some(now);
+        // A .torrent file just picked in the phone's file picker.
+        let picked = service::PICKED.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(uri) = picked {
+            let link = with_env(&self.app, |env, activity| files::copy_torrent(env, activity, uri.as_obj())).and_then(|path| bg_engine::torrent_file_link(&path));
+            if link.is_none() {
+                self.notice = Some("That file isn't a torrent".to_owned());
+            }
+            return link;
+        }
         let text = shared_text(&self.app)?;
         // From the Firefox extension: bandwidthgoblin://add?url=<link>. Only the link is taken,
         // and only a web or magnet link.
@@ -334,6 +343,35 @@ impl Host for AndroidHost {
 
     fn extension_linked(&mut self) -> bool {
         self.extension_seen
+    }
+
+    fn can_pick_torrent(&self) -> bool {
+        true
+    }
+
+    /// The phone's file picker, for one file; .torrent files first (some apps call them
+    /// octet-stream, so those show too, and the file is checked when it comes back).
+    fn pick_torrent(&mut self) {
+        use jni::objects::JValue;
+        let shown = with_env(&self.app, |env, activity| {
+            let action = env.new_string("android.intent.action.OPEN_DOCUMENT").ok()?;
+            let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).ok()?;
+            let cat = env.new_string("android.intent.category.OPENABLE").ok()?;
+            env.call_method(&intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&cat)]).ok()?;
+            let any = env.new_string("*/*").ok()?;
+            env.call_method(&intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&any)]).ok()?;
+            let t1 = env.new_string("application/x-bittorrent").ok()?;
+            let types = env.new_object_array(2, "java/lang/String", &t1).ok()?;
+            let t2 = env.new_string("application/octet-stream").ok()?;
+            env.set_object_array_element(&types, 1, &t2).ok()?;
+            let key = env.new_string("android.intent.extra.MIME_TYPES").ok()?;
+            env.call_method(&intent, "putExtra", "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&key), JValue::Object(&types)]).ok()?;
+            env.call_method(activity, "startActivityForResult", "(Landroid/content/Intent;I)V", &[JValue::Object(&intent), JValue::Int(service::PICK_TORRENT)]).ok()?;
+            Some(())
+        });
+        if shown.is_none() {
+            self.notice = Some("No file picker on this phone".to_owned());
+        }
     }
 
     /// The page in Firefox (installed ones first: release, beta, nightly). With no Firefox, its
@@ -680,7 +718,21 @@ fn shared_text(app: &AndroidApp) -> Option<String> {
                 }
                 env.call_method(&chars, "toString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?
             }
-            "android.intent.action.VIEW" => env.call_method(&intent, "getDataString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?,
+            "android.intent.action.VIEW" => {
+                // A .torrent file another app opened: copied in, then added by its file link.
+                let uri = env.call_method(&intent, "getData", "()Landroid/net/Uri;", &[]).ok()?.l().ok()?;
+                if !uri.is_null() {
+                    let scheme = env.call_method(&uri, "getScheme", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+                    let scheme = if scheme.is_null() { String::new() } else { env.get_string(&JString::from(scheme)).ok()?.into() };
+                    if scheme == "content" || scheme == "file" {
+                        let copied = files::copy_torrent(env, activity, &uri);
+                        let empty = env.new_object("android/content/Intent", "()V", &[]).ok()?;
+                        let _ = env.call_method(activity, "setIntent", "(Landroid/content/Intent;)V", &[JValue::Object(&empty)]);
+                        return copied.and_then(|path| bg_engine::torrent_file_link(&path));
+                    }
+                }
+                env.call_method(&intent, "getDataString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?
+            }
             _ => return None,
         };
         let empty = env.new_object("android/content/Intent", "()V", &[]).ok()?;

@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "bandwidthgoblin-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "futures-util",
  "if-addrs",
@@ -644,7 +644,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bg-android"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "android_logger",
  "bg-engine",
@@ -658,11 +658,11 @@ dependencies = [
 
 [[package]]
 name = "bg-dex"
-version = "2.1.0"
+version = "2.1.1"
 
 [[package]]
 name = "bg-engine"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "bandwidthgoblin-core",
  "bg-ui",
@@ -671,7 +671,7 @@ dependencies = [
 
 [[package]]
 name = "bg-preview"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "arboard",
  "bg-engine",
@@ -682,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "bg-ui"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "egui",
  "resvg",
