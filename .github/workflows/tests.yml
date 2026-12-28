@@ -1,5 +1,9 @@
 name: Tests
-on: [push, pull_request]
+# (Every version is pushed with its tag; the main branch gets the same code right after.)
+on:
+  push: { tags: ["v*"] }
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -7,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, windows-2022, ubuntu-22.04]
+        os: [macos-15, windows-2022, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     env:
       RUST_FONTCONFIG_DLOPEN: "1"

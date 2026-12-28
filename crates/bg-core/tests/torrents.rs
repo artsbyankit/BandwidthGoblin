@@ -19,7 +19,9 @@ fn tracker(has: SocketAddr, wants: SocketAddr) -> (SocketAddr, Said) {
     let log = said.clone();
     std::thread::spawn(move || {
         let mut packet = [0u8; 2048];
-        while let Ok((read, from)) = socket.recv_from(&mut packet) {
+        loop {
+            // (Windows reports here that someone answered before has hung up. That is no reason to stop.)
+            let Ok((read, from)) = socket.recv_from(&mut packet) else { continue };
             let packet = &packet[..read];
             let mut answer = packet[8..16].to_vec();
             if read == 16 {
