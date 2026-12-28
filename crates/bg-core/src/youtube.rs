@@ -275,7 +275,7 @@ async fn answer(request: reqwest::RequestBuilder) -> Result<Value, String> {
     if !response.status().is_success() {
         return Err(format!("YouTube turned the request down ({})", response.status().as_u16()));
     }
-    response.json().await.map_err(|_| "YouTube's answer couldn't be read".to_string())
+    crate::net::json(response).await.ok_or_else(|| "YouTube's answer couldn't be read".to_string())
 }
 
 /// Asks YouTube, through `client` (so through that network), what `id` is and where its
@@ -466,7 +466,7 @@ pub async fn fetch_captions(client: &reqwest::Client, video: &Video) -> Vec<crat
     let mut texts = Vec::new();
     for caption in &video.captions {
         let Ok(response) = client.get(&caption.url).timeout(PATIENCE).header(reqwest::header::USER_AGENT, CLIENT.user_agent).send().await else { continue };
-        let Ok(body) = response.json::<Value>().await else { continue };
+        let Some(body) = crate::net::json(response).await else { continue };
         let lines = caption_lines(&body);
         if !lines.is_empty() {
             texts.push(crate::mux::Text { lang: caption.lang.clone(), name: caption.name.clone(), lines });

@@ -47,7 +47,8 @@ It can't read cookies, passwords or your history, and doesn't run on a page unti
 
 1. Open `chrome://extensions` and switch on Developer mode.
 2. Choose Load unpacked and pick this folder.
-3. Open BandwidthGoblin, then a post, and click the button.
+3. Open BandwidthGoblin and allow **Take links from your browser** (Settings, Permissions). Then open a post
+   and click the button.
 
 In Firefox: `about:debugging`, This Firefox, Load Temporary Add-on, and pick `manifest.json`.
 

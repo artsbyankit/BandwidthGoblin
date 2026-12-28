@@ -253,6 +253,41 @@ fn file(name: &str, data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Serves these in turn, the last one for ever: a web page (true) or the file (false).
+fn moody(answers: &'static [bool]) -> std::net::SocketAddr {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for (n, mut client) in listener.incoming().flatten().enumerate() {
+            let _ = client.read(&mut [0u8; 4096]);
+            let page = answers[n.min(answers.len() - 1)];
+            let (kind, body) = if page { ("text/html", "<html></html>".to_string()) } else { ("application/octet-stream", "the file".repeat(5000)) };
+            let _ = write!(client, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    address
+}
+
+#[test]
+fn a_page_sent_by_mistake_does_not_become_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("got")).unwrap();
+    let engine = engine(dir.path());
+    // A page, the file, and a page again.
+    let id = engine.add(&format!("http://{}/thing", moody(&[true, false, true, false]))).unwrap();
+    assert_eq!(ended(&engine, id), Status::Completed);
+    assert_eq!(std::fs::metadata(engine.download(id).unwrap().path).unwrap().len(), 40_000);
+    // It never says the same twice.
+    let id = engine.add(&format!("http://{}/odd", moody(&[true, false, true, false, true, false, true, false, true]))).unwrap();
+    let Status::Failed(why) = ended(&engine, id) else { panic!("it was taken") };
+    assert!(why.contains("web page instead of the file"), "{why}");
+    // One that always is a page is saved as before.
+    let id = engine.add(&format!("http://{}/page", moody(&[true]))).unwrap();
+    assert_eq!(ended(&engine, id), Status::Completed);
+    assert_eq!(std::fs::read(engine.download(id).unwrap().path).unwrap(), b"<html></html>");
+}
+
 #[test]
 fn a_torrent_cannot_write_outside_its_folder() {
     let dir = tempfile::tempdir().unwrap();

@@ -31,6 +31,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSDownloadsFolderUsageDescription</key><string>To save your downloads here, and to carry on with unfinished ones.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Only if you save downloads to the Desktop or open a torrent file from it.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Only if you save downloads to Documents or open a torrent file from it.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Only if you save downloads to this drive or open a torrent file from it.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>Only if you save downloads to this drive or open a torrent file from it.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>To download from devices in your home, and to ask your router for a port if you let others connect to you.</string>
 </dict></plist>
 PLIST
 # Apple silicon only starts apps with a signature; this one names nobody.

@@ -160,6 +160,134 @@ fn a_torrent_with_names_windows_cannot_have_arrives() {
     assert_eq!(std::fs::read_dir(swarm.dir.path().join("got")).unwrap().count(), 0);
 }
 
+/// All files below a folder, by name.
+fn all_files(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
+            if entry.is_dir() { folders.push(entry) } else { found.push(entry.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/")) }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The first of these files that isn't whole.
+fn one_of(whole: &[String], all: &[&str]) -> String {
+    format!("Films/{}", all.iter().find(|f| !whole.contains(&f.to_string())).unwrap())
+}
+
+/// Until a file is whole its name says so; also after the app was closed, and for a download that
+/// an earlier version of the app began, whose files had their real names from the start.
+#[test]
+fn an_unfinished_torrent_does_not_look_finished() {
+    let swarm = swarm_of("Films", &["Films/a.mkv", "Films/more/b.mkv"]);
+    let got = swarm.dir.path().join("got");
+    let mut one = engine(swarm.dir.path());
+    one.set_speed_limit(Some(1_000_000));
+    let id = one.add(&swarm.link).unwrap();
+    let whole = |e: &Engine| e.download(id).unwrap().files.iter().filter(|f| f.downloaded == f.size).map(|f| f.name.replace('\\', "/")).collect::<Vec<_>>();
+    let named = |whole: &[String]| all_files(&got).into_iter().all(|f| f.ends_with(".bgpart") || whole.contains(&f.strip_prefix("Films/").unwrap().to_string()));
+    until("some of it", || one.download(id).unwrap().downloaded_bytes > SIZE as u64 / 2);
+    one.pause(id);
+    until("the pause", || one.download(id).unwrap().status == Status::Paused);
+    assert_eq!(all_files(&got).len(), 2);
+    assert!(named(&whole(&one)), "{:?}", all_files(&got));
+    let had = one.download(id).unwrap().downloaded_bytes;
+    let whole_then = whole(&one);
+    drop(one);
+    // As an earlier version left them.
+    for file in all_files(&got) {
+        std::fs::rename(got.join(&file), got.join(file.trim_end_matches(".bgpart"))).unwrap();
+    }
+    // (One that wasn't ticked then had only what came along with its neighbour.)
+    let last = got.join(one_of(&whole_then, &["a.mkv", "more/b.mkv"]));
+    std::fs::File::options().write(true).open(last).unwrap().set_len(70_000).unwrap();
+    one = engine(swarm.dir.path());
+    one.set_speed_limit(Some(400_000));
+    one.resume(id);
+    until("it to go on", || one.download(id).unwrap().status == Status::Downloading && one.download(id).unwrap().downloaded_bytes > had / 4);
+    assert!(one.download(id).unwrap().downloaded_bytes < 2 * SIZE as u64);
+    assert!(named(&whole(&one)), "{:?}", all_files(&got));
+    one.set_speed_limit(None);
+    until("the download", || one.download(id).unwrap().status == Status::Completed);
+    assert_eq!(all_files(&got), ["Films/a.mkv", "Films/more/b.mkv"]);
+    assert!(all_files(&got).iter().all(|f| std::fs::read(got.join(f)).unwrap() == swarm.data));
+}
+
+#[test]
+fn files_that_are_not_wanted_leave_nothing() {
+    let swarm = swarm_of("Films", &["Films/a.mkv", "Films/more/b.mkv", "Films/z.txt"]);
+    let got = swarm.dir.path().join("got");
+    let engine = engine(swarm.dir.path());
+    // Slow enough that the choice counts before much has come.
+    engine.set_speed_limit(Some(300_000));
+    let id = engine.add(&swarm.link).unwrap();
+    until("its files", || engine.download(id).unwrap().files.len() == 3);
+    let at = engine.download(id).unwrap().files.iter().position(|f| f.name.ends_with("z.txt")).unwrap();
+    engine.set_torrent_files(id, Some(vec![at]));
+    std::thread::sleep(Duration::from_millis(1200));
+    engine.set_speed_limit(None);
+    until("the download", || engine.download(id).unwrap().status == Status::Completed);
+    assert_eq!(all_files(&got), ["Films/z.txt"]);
+    assert!(!got.join("Films/more").exists());
+    assert!(std::fs::read(got.join("Films/z.txt")).unwrap() == swarm.data);
+}
+
+/// A torrent stays in one piece, in the folder for what most of it is.
+#[test]
+fn a_torrent_is_sorted_as_a_whole() {
+    let film = swarm_of("Holiday", &["Holiday/one.mkv", "Holiday/more/two.mkv", "Holiday/cover.jpg"]);
+    let single = swarm_of("song.mp3", &["song.mp3"]);
+    let dir = film.dir.path();
+    let engine = engine(dir);
+    engine.set_sorted_dir(dir.join("got"));
+    let ids = [engine.add(&film.link).unwrap(), engine.add(&single.link).unwrap()];
+    for id in ids {
+        until("the download", || engine.download(id).unwrap().status == Status::Completed);
+    }
+    assert_eq!(engine.download(ids[0]).unwrap().path, dir.join("got/BandwidthGoblin/Videos/Holiday"));
+    assert_eq!(engine.download(ids[1]).unwrap().path, dir.join("got/BandwidthGoblin/Music/song.mp3"));
+    assert_eq!(all_files(&dir.join("got")), ["BandwidthGoblin/Music/song.mp3", "BandwidthGoblin/Videos/Holiday/cover.jpg", "BandwidthGoblin/Videos/Holiday/more/two.mkv", "BandwidthGoblin/Videos/Holiday/one.mkv"]);
+    engine.remove_all(&ids, true);
+    until("everything to be gone", || std::fs::read_dir(dir.join("got")).unwrap().count() == 0);
+}
+
+/// Some share a folder with another app's leftovers in it.
+#[test]
+fn a_torrents_own_bgpart_files_are_not_taken_for_unfinished_ones() {
+    let swarm = swarm_of("Films", &["Films/a.mkv", "Films/a.mkv.bgpart"]);
+    let engine = engine(swarm.dir.path());
+    let id = engine.add(&swarm.link).unwrap();
+    until("the download", || engine.download(id).unwrap().status == Status::Completed);
+    let got = swarm.dir.path().join("got");
+    assert_eq!(all_files(&got), ["Films/a.mkv", "Films/a.mkv.bgpart_"]);
+    assert!(all_files(&got).iter().all(|f| std::fs::read(got.join(f)).unwrap() == swarm.data));
+}
+
+/// Someone puts a file of the same name there while it downloads.
+#[test]
+fn a_finished_torrent_does_not_take_another_files_place() {
+    let swarm = swarm();
+    let (film, aside) = (swarm.dir.path().join("got/film.bin"), swarm.dir.path().join("aside"));
+    let engine = engine(swarm.dir.path());
+    engine.set_speed_limit(Some(1_000_000));
+    let id = engine.add(&swarm.link).unwrap();
+    until("some of it", || engine.download(id).unwrap().downloaded_bytes > 0);
+    std::fs::write(&film, "mine").unwrap();
+    engine.set_speed_limit(None);
+    until("the end", || matches!(engine.download(id).unwrap().status, Status::Failed(_)));
+    let Status::Failed(why) = engine.download(id).unwrap().status else { unreachable!() };
+    assert!(why.contains("another file called film.bin"), "{why}");
+    assert_eq!(std::fs::read(&film).unwrap(), b"mine");
+    std::fs::rename(&film, &aside).unwrap();
+    engine.resume(id);
+    until("the download", || engine.download(id).unwrap().status == Status::Completed);
+    assert!(std::fs::read(&film).unwrap() == swarm.data);
+    assert_eq!(all_files(&swarm.dir.path().join("got")), ["film.bin"]);
+}
+
 #[test]
 fn a_paused_torrent_carries_on_in_its_own_folder() {
     let swarm = swarm();
@@ -176,7 +304,7 @@ fn a_paused_torrent_carries_on_in_its_own_folder() {
     engine.resume(id);
     until("the download", || engine.download(id).unwrap().status == Status::Completed);
     assert_eq!(engine.download(id).unwrap().path, swarm.dir.path().join("got/film.bin"));
-    assert!(!elsewhere.join("film.bin").exists());
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
 
 #[test]
@@ -253,7 +381,7 @@ fn cancelling_leaves_nothing_behind() {
     let id = engine.add(&swarm.link).unwrap();
     until("some of it", || engine.download(id).unwrap().downloaded_bytes > 0);
     let path = engine.download(id).unwrap().path;
-    assert!(path.exists());
+    assert!(path.with_extension("bin.bgpart").exists() && !path.exists());
     engine.remove(id, false);
     until("the file to go", || !path.exists());
 }
@@ -340,6 +468,52 @@ fn a_torrent_survives_whatever_is_done_to_it() {
 
 /// The library puts off someone it lost for ten seconds, then a minute, then six: the app turns to
 /// them again itself when nothing arrives.
+/// It says that nobody shares the torrent, and takes that back when somebody does.
+#[test]
+fn a_torrent_nobody_shares_says_so() {
+    let swarm = swarm();
+    // The only address the tracker knows hangs up on every caller, until the door opens.
+    let door = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (at, has) = (door.local_addr().unwrap(), SocketAddr::new(Ipv4Addr::LOCALHOST.into(), swarm._sessions[0].listen_addr().unwrap().port()));
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let opened = open.clone();
+    std::thread::spawn(move || {
+        for caller in door.incoming().flatten() {
+            if !opened.load(std::sync::atomic::Ordering::Relaxed) {
+                continue;
+            }
+            let there = std::net::TcpStream::connect(has).unwrap();
+            for (mut from, mut to) in [(caller.try_clone().unwrap(), there.try_clone().unwrap()), (there, caller)] {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        }
+    });
+    let (tracker, _) = tracker(at, at);
+    let file = std::fs::read(swarm.dir.path().join("film.torrent")).unwrap();
+    let info = file.windows(6).position(|w| w == b"4:info").unwrap();
+    let url = format!("udp://{tracker}/announce");
+    let path = swarm.dir.path().join("other.torrent");
+    std::fs::write(&path, [format!("d8:announce{}:{url}", url.len()).as_bytes(), &file[info..]].concat()).unwrap();
+    let engine = engine(swarm.dir.path());
+    engine.set_speed_limit(Some(600_000));
+    let id = engine.add(&bandwidthgoblin_core::torrent_file_link(&path).unwrap()).unwrap();
+    assert!(!engine.download(id).unwrap().unanswered);
+    until("it to say so", || engine.download(id).unwrap().unanswered);
+    // Paused there is nothing to say.
+    engine.pause(id);
+    assert!(!engine.download(id).unwrap().unanswered);
+    engine.resume(id);
+    until("it to say so again", || engine.download(id).unwrap().unanswered);
+    open.store(true, std::sync::atomic::Ordering::Relaxed);
+    until("data", || engine.download(id).unwrap().downloaded_bytes > 300_000);
+    assert!(!engine.download(id).unwrap().unanswered);
+    engine.set_speed_limit(None);
+    until("the download", || engine.download(id).unwrap().status == Status::Completed);
+}
+
 #[test]
 fn a_torrent_gone_quiet_asks_everyone_again() {
     use std::io::Write;

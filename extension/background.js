@@ -41,7 +41,7 @@ async function send(tabId, page) {
   if (!files.length && missed) return [false, 'This page gives no complete video file. If it isn’t playing yet, play it and click again.']
   if (!files.length) return [false, 'No video or picture found here. Open the post itself and try again.']
   const port = await appPort()
-  if (!port) return [false, 'BandwidthGoblin isn’t open. Open it and click again.']
+  if (!port) return [false, 'BandwidthGoblin didn’t answer. Open it, and allow links from your browser in Settings, Permissions.']
   const reply = await fetch(`http://127.0.0.1:${port}/add`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

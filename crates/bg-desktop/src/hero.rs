@@ -222,6 +222,7 @@ impl App {
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         let status = match sit {
             Situation::Downloading if self.downloads.iter().filter(|d| matches!(d.status, Status::Downloading | Status::Starting)).all(|d| d.waiting) => fmt::WAITING.to_owned(),
+            Situation::Downloading if self.downloads.iter().filter(|d| matches!(d.status, Status::Downloading | Status::Starting)).all(|d| d.waiting || d.unanswered) => fmt::NOBODY.to_owned(),
             Situation::Downloading => {
                 let n = count(|s| matches!(s, Status::Downloading | Status::Starting));
                 format!("Devouring {n} file{}", plural(n))
@@ -430,8 +431,9 @@ impl App {
 
         draw::text_ex(p, pos2(cx, top + 85.0), Align2::CENTER_CENTER, &d.file_name, 13.0, Weight::Medium, pal.ink, 0.0, width);
         let soft = tone.soft(top + 106.0);
+        let held = fmt::held(&d);
         let (state, state_ink) = match &d.status {
-            _ if d.waiting => (fmt::WAITING, soft),
+            _ if held.is_some() => (held.as_deref().unwrap_or_default(), soft),
             Status::Downloading => ("Downloading", soft),
             Status::Starting => (fmt::checking(&d).unwrap_or("Starting"), soft),
             Status::Queued => ("Waiting its turn", soft),
@@ -516,7 +518,7 @@ impl App {
 
         // (The chunk grid that sat here was dropped, as in the Beta.)
         let more = self.networks.len() - rows;
-        let mut label = format!("{} stream{} · Saving to {}", d.streams, if d.streams == 1 { "" } else { "s" }, fmt::tilde(d.path.parent().unwrap_or(&self.engine.download_dir())));
+        let mut label = format!("{} · Saving to {}", at_work(d.peers, d.streams), fmt::tilde(d.path.parent().unwrap_or(&self.engine.download_dir())));
         if more > 0 {
             // The ones that didn't fit are a click away, not gone.
             label = format!("{more} more network{} in Settings · {label}", if more == 1 { "" } else { "s" });
@@ -714,4 +716,10 @@ impl App {
 /// A network's speed, or that nothing comes through it: "0 KB/s" would look like a slow one.
 fn net_speed(n: &bandwidthgoblin_core::engine::NetworkView) -> String {
     if n.stuck && n.speed <= 1.0 { "No answer".to_owned() } else { fmt::speed(n.speed) }
+}
+
+/// Who brings a running download: other people for a torrent, connections to the server for the rest.
+fn at_work(peers: Option<u32>, streams: usize) -> String {
+    let (n, one) = peers.map_or((streams, "stream"), |peers| (peers as usize, "peer"));
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }

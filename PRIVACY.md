@@ -21,7 +21,7 @@ It is in one folder:
 ## Who it talks to
 
 - **The site of each link you add**, and the servers that site keeps its files on. They see your internet address, as they would from a browser, and their own privacy policies apply.
-- **For torrents**: the trackers named in the torrent, public ones, the public peer network (DHT), and the other people sharing it. All of them can see your internet address. That is how torrents work.
+- **For torrents**: the trackers named in the torrent, public ones, the public peer network (DHT), and the other people sharing it. All of them can see your internet address. That is how torrents work. If you switch on **Let others connect to you**, the app also opens a port while a torrent runs, asks your router to pass it on, and tells the trackers and the peer network its number, so that others can connect to you. It is off unless you switch it on; switched off, or when no torrent runs any more, the port is closed again. The router is asked on your own network only.
 
 With several networks in use, each site can see the address of each of them.
 
@@ -29,13 +29,17 @@ With several networks in use, each site can see the address of each of them.
 
 It doesn't look for updates and sends no crash reports.
 
+## You decide what it may do
+
+At the first start a page explains what the app would like to do and why. On a computer that is: reading a link you have copied, taking links from the browser extension, using a new connection by itself, and letting others connect to you for torrents. You can skip all of it and still download, and change your mind any time in Settings, under Permissions. If you used the app before 2.1.3, the page shows what it does already, for you to keep or switch off. Your system may ask as well, for example before the app saves into a folder; that permission you take back in the system's own settings.
+
 ## What the Android app may do
 
 It asks for the internet, for seeing which networks are there and using mobile data beside Wi-Fi, for notifications, and for staying awake while something downloads. It may ask once to run without battery limits, so a long download isn't stopped; you can say no. It doesn't ask for your location, contacts, camera, microphone or photos. Uninstalling it deletes its list and settings; finished downloads stay.
 
 ## The clipboard
 
-When you open New download, or come back to it with its box still empty, the app looks whether you have copied a link, and puts it in the box. As with a link you paste, it then asks that site for its title, picture or size, to show you what it is. Links that look like a sign-in, a password reset or an unsubscribe, and links with a password or token in them, are left alone. Anything else you copied is dropped at once. Apart from that it reads the clipboard only when you paste, and no download starts until you say so.
+If you allow it, then when you open New download, or come back to it with its box still empty, the app looks whether you have copied a link, and puts it in the box. As with a link you paste, it then asks that site for its title, picture or size, to show you what it is. Links that look like a sign-in, a password reset or an unsubscribe, and links with a password or token in them, are left alone. Anything else you copied is dropped at once. Apart from that it reads the clipboard only when you paste, and no download starts until you say so.
 
 ## The browser extension
 

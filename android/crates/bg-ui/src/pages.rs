@@ -186,7 +186,10 @@ fn cap_text(mb: u64) -> String {
 fn cap_step(mb: u64, up: bool) -> u64 {
     const SMALL: [u64; 4] = [100, 250, 500, 750];
     if mb < 1024 {
-        let at = SMALL.iter().rposition(|s| *s <= mb).unwrap_or(0);
+        // (Below the smallest step, from an older settings file: up goes to it, down stays.)
+        let Some(at) = SMALL.iter().rposition(|s| *s <= mb) else {
+            return if up { SMALL[0] } else { mb };
+        };
         return if up { SMALL.get(at + 1).copied().unwrap_or(1024) } else { SMALL[at.saturating_sub(1)] };
     }
     let gb = mb / 1024;
@@ -1053,12 +1056,12 @@ impl SettingsPage {
                     "Reset to defaults",
                     14.0,
                     ui::PillStyle::Outline,
-                    *prefs
-                        != Prefs {
-                            nets: prefs.nets.clone(),
-                            extra: prefs.extra.clone(),
-                            ..Prefs::default()
-                        },
+                    {
+                        // Enabled only when a reset would change something.
+                        let mut d = prefs.clone();
+                        d.reset();
+                        *prefs != d
+                    },
                     "settings-reset",
                     cx.motion,
                 )
@@ -1472,6 +1475,21 @@ impl SettingsPage {
                 y += 24.0 + h + 8.0;
             }
             5 => {
+                // Permissions: what the phone has given, why each one, and Allow / Change.
+                {
+                    let row = Rect::from_min_max(pos2(l, y), pos2(r, y + 56.0));
+                    let resp = ui.interact(row, ui.make_persistent_id("open-perms"), Sense::click());
+                    let start = ui::mark(ui);
+                    draw::text(&p, pos2(l + 4.0, row.center().y - 9.0), Align2::LEFT_CENTER, "Permissions", 15.0, Weight::Medium, pal.ink);
+                    draw::text(&p, pos2(l + 4.0, row.center().y + 10.0), Align2::LEFT_CENTER, "What the app may do, and why · change any time", 12.0, Weight::Medium, pal.muted);
+                    draw::text(&p, pos2(r - 8.0, row.center().y), Align2::RIGHT_CENTER, "›", 22.0, Weight::Medium, pal.muted);
+                    ui::shrink_since(ui, start, row.center(), ui::press(ui, &resp, motion));
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Permissions"));
+                    if resp.clicked() {
+                        *leave = Leave::Open(crate::Page::Permissions);
+                    }
+                    y += 56.0;
+                }
                 toggle(
                     ui,
                     &mut y,
@@ -1563,5 +1581,17 @@ impl SettingsPage {
             }
         }
         y
+    }
+}
+
+#[cfg(test)]
+mod cap_step_tests {
+    #[test]
+    fn small_caps_step_the_right_way() {
+        assert_eq!(super::cap_step(50, true), 100);
+        assert_eq!(super::cap_step(50, false), 50);
+        assert_eq!(super::cap_step(100, true), 250);
+        assert_eq!(super::cap_step(250, false), 100);
+        assert_eq!(super::cap_step(750, true), 1024);
     }
 }

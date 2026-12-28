@@ -51,6 +51,11 @@ struct State {
     notify: bool,
     /// The service was asked to run.
     running: bool,
+    /// "Keep downloading in the background" is on.
+    background: bool,
+    /// When Android last refused to start the service (after its time limit, or from the
+    /// background): not asked again for a while, rather than on every frame.
+    refused_at: Option<Instant>,
     /// The running Service object, between onCreate and onDestroy.
     service: Option<GlobalRef>,
     wake: Option<GlobalRef>,
@@ -71,6 +76,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     speed: 0.0,
     notify: true,
     running: false,
+    background: true,
+    refused_at: None,
     service: None,
     wake: None,
     wifi: None,
@@ -95,7 +102,7 @@ fn cleared(env: &mut JNIEnv) -> bool {
 }
 
 /// Runs `f` on this thread with the application context (the thread stays attached).
-fn with_app<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> Option<T>) -> Option<T> {
+pub(crate) fn with_app<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> Option<T>) -> Option<T> {
     let jvm = JVM.get()?;
     let mut env = jvm.vm.attach_current_thread_permanently().ok()?;
     let out = env.with_local_frame(32, |env| Ok::<_, jni::errors::Error>(f(env, jvm.app.as_obj()))).ok().flatten();
@@ -146,12 +153,14 @@ static ENGINE: OnceLock<std::sync::Arc<bg_engine::Engine>> = OnceLock::new();
 static SAVER_PREF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Downloads this paused for Battery Saver (resumed when it ends), when it last looked, and a
 /// message for the screens. Its own lock, never taken with STATE held by its own code.
-static SAVER: Mutex<Saver> = Mutex::new(Saver { ids: Vec::new(), checked: None, notice: None });
+static SAVER: Mutex<Saver> = Mutex::new(Saver { ids: Vec::new(), checked: None, notice: None, user_won: Vec::new() });
 
 struct Saver {
     ids: Vec<u64>,
     checked: Option<Instant>,
     notice: Option<String>,
+    /// Downloads the user resumed while Battery Saver is on: left alone until it next turns on.
+    user_won: Vec<u64>,
 }
 
 fn saver() -> MutexGuard<'static, Saver> {
@@ -189,6 +198,8 @@ pub fn want_cellular(on: bool) {
             *held = Some(env.new_global_ref(callback).ok()?);
             log::info!("asked for mobile data next to Wi-Fi");
         } else if let Some(callback) = held.take() {
+            // Tried once: a failure here isn't tried again on every frame (the request ends
+            // with the process anyway).
             env.call_method(&cm, "unregisterNetworkCallback", "(Landroid/net/ConnectivityManager$NetworkCallback;)V", &[JValue::Object(callback.as_obj())]).ok()?;
             log::info!("gave mobile data back");
         }
@@ -249,16 +260,31 @@ fn saver_tick() -> bool {
     }
     let on = SAVER_PREF.load(std::sync::atomic::Ordering::Relaxed) && power_save() == Some(true);
     if on && !moving.is_empty() {
-        for id in &moving {
-            engine.pause(*id);
+        let mut paused = false;
+        for id in moving {
+            if let Some(at) = sv.ids.iter().position(|i| *i == id) {
+                // One this pause held is moving again: the user resumed it. Theirs wins.
+                sv.ids.remove(at);
+                sv.user_won.push(id);
+            } else if !sv.user_won.contains(&id) {
+                // A download that started since (or was going when Battery Saver came on).
+                engine.pause(id);
+                sv.ids.push(id);
+                paused = true;
+            }
         }
-        sv.ids.extend(moving);
-        sv.notice = Some("Paused while Battery Saver is on".to_owned());
-    } else if !on && !sv.ids.is_empty() {
-        for id in sv.ids.drain(..) {
-            engine.resume(id);
+        if paused {
+            sv.notice = Some("Paused while Battery Saver is on".to_owned());
         }
-        sv.notice = Some("Battery Saver is off: downloads carry on".to_owned());
+    } else if !on && (!sv.ids.is_empty() || !sv.user_won.is_empty()) {
+        sv.user_won.clear();
+        let held: Vec<u64> = sv.ids.drain(..).collect();
+        for id in &held {
+            engine.resume(*id);
+        }
+        if !held.is_empty() {
+            sv.notice = Some("Battery Saver is off: downloads carry on".to_owned());
+        }
     }
     !sv.ids.is_empty()
 }
@@ -281,8 +307,17 @@ extern "system" fn new_intent(_env: JNIEnv, _this: JObject) {
 /// nothing downloading the process simply ends now; with downloads going the service keeps it
 /// alive and they carry on.
 extern "system" fn destroying(_env: JNIEnv, _this: JObject) {
-    let downloading = state().running;
-    if !downloading {
+    // The service may have been refused (then not running) while downloads still go: the
+    // engine's own list says.
+    // With "Keep downloading in the background" off, closing the app ends it, as before.
+    let (running, background) = {
+        let s = state();
+        (s.running, s.background)
+    };
+    let downloading = running
+        || (background && ENGINE.get().is_some_and(|e| e.downloads().iter().any(|d| matches!(d.status, bg_engine::Status::Downloading | bg_engine::Status::Starting | bg_engine::Status::Queued))));
+    // A move into a picked folder still going: the process stays for it (it ends by itself later).
+    if !downloading && !super::mover::busy() {
         log::info!("screen closed with nothing downloading: ending");
         exit_now();
     }
@@ -292,6 +327,22 @@ extern "system" fn destroying(_env: JNIEnv, _this: JObject) {
 pub const PICK_TORRENT: i32 = 0x4247;
 /// The file the picker came back with (a content:// uri), until the next frame takes it.
 pub static PICKED: Mutex<Option<GlobalRef>> = Mutex::new(None);
+/// A .torrent copied in by a worker thread (Some(None): it wasn't a torrent), until a frame takes it.
+pub static OPENED: Mutex<Vec<Option<std::path::PathBuf>>> = Mutex::new(Vec::new());
+
+/// Copies an opened or picked .torrent (a content:// or file:// uri) into the app's cache on a
+/// thread of its own: a file from Drive or Gmail streams over the network, and the screen must
+/// not wait for it. The result goes to OPENED and the screen is woken.
+pub fn copy_torrent_later(uri: GlobalRef) {
+    let _ = std::thread::Builder::new().name("bg-open".into()).spawn(move || {
+        let path = with_app(|env, ctx| super::files::copy_torrent(env, ctx, uri.as_obj()));
+        OPENED.lock().unwrap_or_else(|e| e.into_inner()).push(path);
+        NEW_INTENT.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(wake) = WAKE.get() {
+            wake();
+        }
+    });
+}
 /// The request code of the folder picker (a place to save).
 pub const PICK_FOLDER: i32 = 0x4246;
 /// The folder picked there (its tree uri, access kept), until the next frame takes it.
@@ -433,7 +484,19 @@ fn build<'a>(env: &mut JNIEnv<'a>, ctx: &JObject, text: &str, channel: &str, ong
     }
     let channel = env.new_string(channel).ok()?;
     let b = env.new_object("android/app/Notification$Builder", "(Landroid/content/Context;Ljava/lang/String;)V", &[JValue::Object(ctx), JValue::Object(&channel)]).ok()?;
-    let icon = env.get_static_field("android/R$drawable", if ongoing { "stat_sys_download" } else { "stat_sys_download_done" }, "I").ok()?.i().ok()?;
+    // The app's own cat face in the status bar; the system's download arrow if it can't be found.
+    let own = (|| {
+        let res = env.call_method(ctx, "getResources", "()Landroid/content/res/Resources;", &[]).ok()?.l().ok()?;
+        let pkg = env.call_method(ctx, "getPackageName", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+        let (name, kind) = (env.new_string("ic_stat_goblin").ok()?, env.new_string("drawable").ok()?);
+        let id = env.call_method(&res, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I", &[JValue::Object(&name), JValue::Object(&kind), JValue::Object(&pkg)]).ok()?.i().ok()?;
+        (id != 0).then_some(id)
+    })();
+    cleared(env);
+    let icon = match own {
+        Some(id) => id,
+        None => env.get_static_field("android/R$drawable", if ongoing { "stat_sys_download" } else { "stat_sys_download_done" }, "I").ok()?.i().ok()?,
+    };
     env.call_method(&b, "setSmallIcon", "(I)Landroid/app/Notification$Builder;", &[JValue::Int(icon)]).ok()?;
     let title = env.new_string(text).ok()?;
     env.call_method(&b, "setContentTitle", "(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;", &[JValue::Object(&title)]).ok()?;
@@ -476,6 +539,9 @@ fn service_intent<'a>(env: &mut JNIEnv<'a>) -> Option<JObject<'a>> {
 
 /// Starts the service and takes the locks.
 fn start(s: &mut State) {
+    if s.refused_at.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+        return;
+    }
     let ok = with_app(|env, ctx| {
         let intent = service_intent(env)?;
         env.call_method(ctx, "startForegroundService", "(Landroid/content/Intent;)Landroid/content/ComponentName;", &[JValue::Object(&intent)]).ok()?;
@@ -485,9 +551,12 @@ fn start(s: &mut State) {
         Some(())
     });
     if ok.is_none() {
-        // Android 12+ refuses while the app is in the background; the next frame in front tries again.
+        // Android 12+ refuses while the app is in the background, and 15 after the data-sync
+        // time limit: tried again in 30 s, not on every frame.
+        s.refused_at = Some(Instant::now());
         return;
     }
+    s.refused_at = None;
     s.running = true;
     s.generation += 1;
     s.done_at_start = read_list().map_or(0, |l| l.done);
@@ -564,6 +633,7 @@ pub fn running(active: usize, speed: f64, notify: bool, background: bool) {
     s.active = active;
     s.speed = speed;
     s.notify = notify;
+    s.background = background;
     if active > 0 {
         s.idle_since = None;
         if !s.running && background {
@@ -585,8 +655,8 @@ fn own_bytes() -> Option<f64> {
     with_app(|env, _| {
         let uid = env.call_static_method("android/os/Process", "myUid", "()I", &[]).ok()?.i().ok()?;
         let rx = env.call_static_method("android/net/TrafficStats", "getUidRxBytes", "(I)J", &[JValue::Int(uid)]).ok()?.j().ok()?;
-        let tx = env.call_static_method("android/net/TrafficStats", "getUidTxBytes", "(I)J", &[JValue::Int(uid)]).ok()?.j().ok()?;
-        (rx >= 0 && tx >= 0).then_some((rx + tx) as f64)
+        // Bytes in only: a torrent's uploads are not download speed.
+        (rx >= 0).then_some(rx as f64)
     })
 }
 
@@ -696,7 +766,10 @@ fn worker(generation: u64) {
                         s.active = list.active;
                         // An idle screen draws no frames: ask Android whether the app is in
                         // front before ending it.
-                        if list.active == 0 && !held && !in_front() {
+                        // A finished download may still be moving into a picked folder: the
+                        // service (and the process) stay until that is done.
+                        super::mover::kick();
+                        if list.active == 0 && !held && !in_front() && !super::mover::busy() {
                             let since = *idle_since.get_or_insert(now);
                             if now - since >= LINGER {
                                 finish(&mut s, true);
@@ -741,9 +814,19 @@ fn worker(generation: u64) {
 /// responding". Everything worth keeping is saved by now (settings when the app went off
 /// screen; the engine as each download changes).
 pub fn exit_now() -> ! {
+    // The engine writes its list every few seconds; a change from the last moment (a download
+    // just removed or paused) is written now, as _exit skips the engine's own clean-up.
+    if let Some(engine) = ENGINE.get() {
+        engine.save();
+    }
     extern "C" {
         fn _exit(code: i32) -> !;
     }
     // SAFETY: _exit only ends the process.
     unsafe { _exit(0) }
+}
+
+/// The app is back in front: a start Android refused (in the background) may be tried at once.
+pub fn back_in_front() {
+    state().refused_at = None;
 }

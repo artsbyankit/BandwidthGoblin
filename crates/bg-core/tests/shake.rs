@@ -22,6 +22,8 @@ impl Dice {
 }
 
 const FILES: u64 = 8;
+/// What was done to which download, and what it was then.
+static LOG: std::sync::Mutex<Vec<(u64, u64, String)>> = std::sync::Mutex::new(Vec::new());
 
 fn content(n: u64) -> Vec<u8> {
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15 ^ (n + 1).wrapping_mul(0x1234_5678_9ABC_DEF1));
@@ -140,6 +142,7 @@ fn whatever_happens_the_files_are_right() {
     let mut ids: Vec<u64> = (0..FILES).map(|n| engine.add(&format!("http://{address}/{}{n}", if n % 3 == 0 { "link" } else { "file" })).unwrap()).collect();
     let right = |engine: &Engine, ids: &[u64], n: usize| {
         let view = engine.download(ids[n]).unwrap();
+        assert!(!view.file_name.ends_with(".html") && std::fs::read(&view.path).map_or(true, |t| t != b"<html></html>"), "seed {seed}, file {n} is the page: {view:?}\n{:?}", LOG.lock().unwrap().iter().filter(|(_, id, _)| *id == ids[n]).collect::<Vec<_>>());
         let there = std::fs::read(&view.path).unwrap_or_else(|e| panic!("seed {seed}, file {n}: {}: {e}", view.path.display()));
         assert!(there == files[n], "seed {seed}, file {n} is wrong: {} bytes of {}", there.len(), files[n].len());
     };
@@ -149,6 +152,7 @@ fn whatever_happens_the_files_are_right() {
         let one = ids[dice.roll(FILES) as usize];
         let what = dice.roll(14);
         log.push((what, one));
+        LOG.lock().unwrap().push((what, one, engine.download(one).map_or(String::new(), |v| format!("{:?} {} {}/{:?}", v.status, v.file_name, v.downloaded_bytes, v.total_bytes))));
         match what {
             0..=2 => engine.pause(one),
             3..=6 => engine.resume(one),

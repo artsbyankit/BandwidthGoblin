@@ -1,5 +1,6 @@
-//! What a torrent's files are called on the disk. A torrent may name them as no Windows disk can:
-//! there they get the nearest name that works, while the torrent keeps its own names inside.
+//! What a torrent's files are called on the disk. While one isn't whole its name ends in .bgpart, as
+//! with any other download, so nothing takes it for a finished film. And a torrent may name files as
+//! no Windows disk can: there they get the nearest name that works. Inside it keeps its own names.
 
 use librqbit::storage::{filesystem::{FilesystemStorage, FilesystemStorageFactory}, BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
@@ -46,29 +47,50 @@ pub fn on_windows(files: impl Iterator<Item = Vec<String>>) -> Vec<String> {
         .collect()
 }
 
-/// Keeps a torrent's files as the library does, but under these names.
-pub struct Named(pub Arc<Vec<String>>);
+/// What a torrent's file is called until it is whole. (Its own name, where a longer one would be
+/// too long for a disk.)
+pub fn unfinished(file: &Path) -> PathBuf {
+    let part = crate::engine::part_path(file);
+    if part.file_name().is_some_and(|name| name.len() > 255) { file.to_path_buf() } else { part }
+}
 
-pub struct NamedStorage(FilesystemStorage, Arc<Vec<String>>);
+/// Which of its two names a file has now, or is to get. What has the real name counts only when it is
+/// as big as it should be; with `ours`, for downloads from before their place was noted, always.
+fn current(file: &Path, size: u64, ours: bool) -> PathBuf {
+    let part = unfinished(file);
+    let real = !part.exists() && std::fs::metadata(file).is_ok_and(|m| ours || m.len() == size);
+    if real { file.to_path_buf() } else { part }
+}
+
+/// Keeps a torrent's files as the library does, but under these names in this folder.
+#[derive(Clone)]
+pub struct Named {
+    pub folder: PathBuf,
+    pub names: Arc<Vec<String>>,
+    pub ours: bool,
+}
+
+pub struct NamedStorage(FilesystemStorage, Named);
 
 impl StorageFactory for Named {
     type Storage = NamedStorage;
 
     fn create(&self, shared: &ManagedTorrentShared, metadata: &TorrentMetadata) -> anyhow::Result<NamedStorage> {
-        Ok(NamedStorage(FilesystemStorageFactory::default().create(shared, metadata)?, self.0.clone()))
+        Ok(NamedStorage(FilesystemStorageFactory::default().create(shared, metadata)?, self.clone()))
     }
 
     fn clone_box(&self) -> BoxStorageFactory {
-        Named(self.0.clone()).boxed()
+        self.clone().boxed()
     }
 }
 
 impl TorrentStorage for NamedStorage {
     fn init(&mut self, shared: &ManagedTorrentShared, metadata: &TorrentMetadata) -> anyhow::Result<()> {
         let mut file_infos = metadata.file_infos.clone();
-        anyhow::ensure!(file_infos.len() == self.1.len(), "the torrent has another number of files");
-        for (file, name) in file_infos.iter_mut().zip(self.1.iter()) {
-            file.relative_filename = name.into();
+        anyhow::ensure!(file_infos.len() == self.1.names.len(), "the torrent has another number of files");
+        for (file, name) in file_infos.iter_mut().zip(self.1.names.iter()) {
+            // (Joined to the folder again, a whole path stays as it is.)
+            file.relative_filename = current(&self.1.folder.join(name), file.len, self.1.ours);
         }
         let renamed = TorrentMetadata { info: metadata.info.clone(), torrent_bytes: metadata.torrent_bytes.clone(), info_bytes: metadata.info_bytes.clone(), file_infos };
         self.0.init(shared, &renamed)
@@ -87,7 +109,7 @@ impl TorrentStorage for NamedStorage {
     }
 
     fn remove_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
-        self.0.remove_file(file_id, self.1.get(file_id).map_or(filename, Path::new))
+        self.0.remove_file(file_id, &self.1.names.get(file_id).map_or(filename.to_path_buf(), |name| unfinished(&self.1.folder.join(name))))
     }
 
     fn remove_directory_if_empty(&self, path: &Path) -> anyhow::Result<()> {
@@ -107,6 +129,22 @@ impl TorrentStorage for NamedStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn someone_elses_file_is_never_taken_for_the_torrents() {
+        let dir = tempfile::tempdir().unwrap();
+        let film = dir.path().join("film.mkv");
+        let part = dir.path().join("film.mkv.bgpart");
+        assert_eq!(current(&film, 3, false), part);
+        std::fs::write(&film, b"mine").unwrap();
+        assert_eq!(current(&film, 3, false), part);
+        // From before unfinished files had a name of their own, or finished already.
+        assert_eq!((current(&film, 4, false), current(&film, 3, true)), (film.clone(), film.clone()));
+        std::fs::write(&part, b"x").unwrap();
+        assert_eq!((current(&film, 4, false), current(&film, 4, true)), (part.clone(), part));
+        let long = dir.path().join("n".repeat(250));
+        assert_eq!(unfinished(&long), long);
+    }
 
     #[test]
     fn names_windows_cannot_have_are_changed_and_others_kept() {

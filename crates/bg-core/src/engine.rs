@@ -52,6 +52,9 @@ const RETRY_AFTER_MAX: Duration = Duration::from_secs(120);
 /// How long a magnet link's details are looked for.
 const NOBODY_AFTER: Duration = Duration::from_secs(10 * 60);
 
+/// After this long without data a torrent says that nobody is sharing it. (Tests wait less.)
+const UNANSWERED_AFTER: Duration = Duration::from_secs(if cfg!(debug_assertions) { 2 } else { 30 });
+
 /// A torrent nothing arrives for turns to everyone it knows again after this long. (Tests don't
 /// wait for minutes.)
 const QUIET_FOR: Duration = Duration::from_secs(if cfg!(debug_assertions) { 5 } else { 3 * 60 });
@@ -124,6 +127,9 @@ pub struct DownloadView {
     pub seeding: bool,
     /// It runs, but no network it may use is connected; it carries on by itself when one is.
     pub waiting: bool,
+    /// A running torrent that nothing has come of for a while: nobody who answers has it. It goes
+    /// on looking, and this ends with the next data.
+    pub unanswered: bool,
     /// The only networks it may use, by id, when some were chosen for it.
     pub networks: Option<Vec<String>>,
 }
@@ -163,7 +169,7 @@ pub struct NetworkView {
     pub speed: f64,
     /// Bytes it delivered since the engine started.
     pub session_bytes: u64,
-    /// Bytes it has brought in the current counting period (see [`DataPeriod`]), across launches.
+    /// Bytes it has carried, with what they were wrapped in, in the current counting period (see [`DataPeriod`]), across launches.
     pub used_bytes: u64,
     /// It has reached its data limit and is left alone until the count starts again.
     pub over_limit: bool,
@@ -291,6 +297,7 @@ struct Dl {
     uploaded: u64,
     seeding: bool,
     waiting: bool,
+    unanswered: bool,
     /// How often it was put back in the queue because nothing answered.
     put_back: u32,
     /// While it runs: the progress that is known to be on the disk (the file was flushed after
@@ -315,7 +322,7 @@ impl Dl {
     }
 }
 
-fn part_path(path: &Path) -> PathBuf {
+pub(crate) fn part_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(PART_SUFFIX);
     PathBuf::from(name)
@@ -402,6 +409,7 @@ struct NetRt {
     over: Arc<AtomicBool>,
     /// Set while nothing asked for through it is answered.
     stuck: Arc<AtomicBool>,
+    door: crate::doors::Slot,
 }
 
 struct State {
@@ -429,12 +437,16 @@ struct State {
     /// (`counters`) doesn't belong to the period (it was counted before the count started again).
     data_base: HashMap<String, u64>,
     data_offset: HashMap<String, u64>,
+    /// Which networks are one and the same for the data count (see [`Engine::set_same_network`]).
+    same: Option<Arc<dyn Fn(&str) -> String + Send + Sync>>,
     data_period: DataPeriod,
     data_key: u64,
     /// By network id: set while it is at its limit. Running downloads watch these.
     over: HashMap<String, Arc<AtomicBool>>,
     /// By [`net_key`]: whether the last request over it found no way through.
     stuck: HashMap<String, Arc<AtomicBool>>,
+    /// By network, as `stuck`.
+    doors: HashMap<String, crate::doors::Slot>,
     /// By network id: its speed limit. Running downloads go by these.
     paces: HashMap<String, Arc<SpeedLimit>>,
     net_speeds: HashMap<String, f64>,
@@ -452,17 +464,25 @@ struct Inner {
     opened: Instant,
     /// Where new downloads are saved; starts as the configured folder and can be changed.
     download_dir: Mutex<PathBuf>,
+    /// `download_dir` is the Downloads folder, to be kept tidy (see [`crate::folders`]); else a folder
+    /// the user chose, where files go just so.
+    sorted: AtomicBool,
     /// Size and hash of the list as it was last written. Held while writing.
     saved: Mutex<(usize, u64)>,
     state: Mutex<State>,
     limit: Arc<SpeedLimit>,
     video_prefs: Mutex<crate::youtube::VideoPrefs>,
     previews: Mutex<HashMap<String, crate::preview::Preview>>,
-    /// The torrent engines in use, by network device and folder.
+    /// The torrent engines in use, by the networks they keep to and whether others can connect.
     torrents: tokio::sync::Mutex<HashMap<String, (Arc<librqbit::Session>, Arc<crate::relay::Relay>)>>,
     dht_nodes: Arc<crate::trackers::DhtNodes>,
     /// Whether finished torrents are shared for a while.
     seeding: AtomicBool,
+    /// Whether other people's torrent programs may connect to this one.
+    reachable: AtomicBool,
+    /// While links are taken from the browser extension: ends that.
+    browser: Mutex<Option<CancellationToken>>,
+    doors: Arc<crate::doors::Doors>,
     waker: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     shutdown: CancellationToken,
     handle: tokio::runtime::Handle,
@@ -559,10 +579,12 @@ impl Engine {
                 data_caps: HashMap::new(),
                 data_base: saved.data_used,
                 data_offset: HashMap::new(),
+                same: None,
                 data_period: saved.data_period,
                 data_key: if saved.data_key == 0 { period_key(saved.data_period) } else { saved.data_key },
                 over: HashMap::new(),
                 stuck: HashMap::new(),
+                doors: HashMap::new(),
                 paces: HashMap::new(),
                 net_speeds: HashMap::new(),
                 clients: HashMap::new(),
@@ -572,12 +594,16 @@ impl Engine {
                 hold: None,
             }),
             download_dir: Mutex::new(config.download_dir.clone()),
+            sorted: AtomicBool::new(false),
             saved: Mutex::new((0, 0)),
             video_prefs: Mutex::new(Default::default()),
             previews: Default::default(),
             torrents: Default::default(),
             dht_nodes: Default::default(),
             seeding: AtomicBool::new(false),
+            reachable: AtomicBool::new(false),
+            browser: Default::default(),
+            doors: Default::default(),
             opened: Instant::now(),
             config,
             limit,
@@ -586,6 +612,7 @@ impl Engine {
             handle: runtime.handle().clone(),
         });
         runtime.spawn(engine_ticker(inner.clone()));
+        runtime.spawn(keep_doors(inner.clone()));
         Ok(Self { inner, runtime: Some(runtime) })
     }
 
@@ -596,6 +623,22 @@ impl Engine {
 
     /// Lets the browser extension send links here, for as long as the engine lives.
     pub fn open_to_browser(&self) {
+        self.set_open_to_browser(true);
+    }
+
+    /// Starts or stops taking links from the browser extension.
+    pub fn set_open_to_browser(&self, open: bool) {
+        let mut door = lock(&self.inner.browser);
+        if open == door.is_some() {
+            return;
+        }
+        if let Some(stop) = door.take() {
+            stop.cancel();
+            return;
+        }
+        let stop = CancellationToken::new();
+        *door = Some(stop.clone());
+        drop(door);
         let inner = Arc::downgrade(&self.inner);
         let shutdown = self.inner.shutdown.clone();
         self.inner.handle.spawn(async move {
@@ -608,6 +651,7 @@ impl Engine {
             let take = Arc::new(move |files: Vec<crate::bridge::Sent>| inner.upgrade().map_or(0, |inner| take_sent(&inner, files)));
             tokio::select! {
                 _ = shutdown.cancelled() => {}
+                _ = stop.cancelled() => {}
                 _ = crate::bridge::serve(listener, port, take, check) => {}
             }
         });
@@ -892,6 +936,16 @@ impl Engine {
         }
     }
 
+    /// For systems that rename a network now and then (Android's mobile data is rmnet1 today and
+    /// rmnet2 tomorrow): all ids `name` gives the same name share one data count, which each of them
+    /// then shows whole, and a download that may use one of them may use them all. To be set
+    /// before the data limits.
+    pub fn set_same_network(&self, name: impl Fn(&str) -> String + Send + Sync + 'static) {
+        let mut state = lock(&self.inner.state);
+        state.same = Some(Arc::new(name));
+        refresh_limits(&mut state);
+    }
+
     /// Starts one network's data count (or every network's, with `None`) again from zero.
     pub fn reset_data_used(&self, id: Option<&str>) {
         let mut state = lock(&self.inner.state);
@@ -930,7 +984,9 @@ impl Engine {
     /// Stands in for networks being plugged in and out, in tests (see [`EngineConfig::networks`]).
     #[doc(hidden)]
     pub fn set_networks(&self, networks: Vec<Network>) {
-        networks_changed(&mut lock(&self.inner.state), networks);
+        if networks_changed(&mut lock(&self.inner.state), networks) {
+            look_again(&self.inner);
+        }
         wake(&self.inner);
     }
 
@@ -966,7 +1022,6 @@ impl Engine {
         lock(&self.inner.state).history.back().copied().unwrap_or(0.0) as f64
     }
 
-    /// What to take of a video: applies to videos started (or resumed) from now on.
     /// Chooses which of a torrent's files to download, by their place in `DownloadView::files`.
     /// `None` is all of them. Takes effect at once on a running torrent; files already had stay.
     pub fn set_torrent_files(&self, id: DownloadId, chosen: Option<Vec<usize>>) {
@@ -989,21 +1044,48 @@ impl Engine {
         self.inner.seeding.store(on, Ordering::Relaxed);
     }
 
+    /// Whether other people's torrent programs may connect to this one, which finds more of them.
+    /// Off unless turned on here. While it is on and a torrent runs, each network in use has a port
+    /// open for them, and the router is asked to pass it on. A running torrent starts anew with it.
+    pub fn set_reachable(&self, on: bool) {
+        self.inner.reachable.store(on, Ordering::Relaxed);
+    }
+
+    pub fn reachable(&self) -> bool {
+        self.inner.reachable.load(Ordering::Relaxed)
+    }
+
     pub fn seeding(&self) -> bool {
         self.inner.seeding.load(Ordering::Relaxed)
     }
 
+    /// What to take of a video: applies to videos started (or resumed) from now on.
     pub fn set_video_prefs(&self, prefs: crate::youtube::VideoPrefs) {
         *lock(&self.inner.video_prefs) = prefs;
     }
 
     pub fn download_dir(&self) -> PathBuf {
-        lock(&self.inner.download_dir).clone()
+        let dir = lock(&self.inner.download_dir).clone();
+        if self.inner.sorted.load(Ordering::Relaxed) { dir.join(crate::folders::ROOT) } else { dir }
     }
 
-    /// Changes where new downloads are saved. Downloads already on the list keep their place.
+    /// Changes where new downloads are saved: sorted into folders of their own ("Videos",
+    /// "YouTube"…) in a BandwidthGoblin folder in `dir`, or in `dir` itself if that is one.
+    /// Downloads already on the list keep their place.
     pub fn set_download_dir(&self, dir: PathBuf) {
-        *lock(&self.inner.download_dir) = dir;
+        let dir = match dir.parent() {
+            Some(up) if dir.file_name().is_some_and(|n| n == crate::folders::ROOT) => up.to_path_buf(),
+            _ => dir,
+        };
+        // (Both under the lock: a download starting now gets the one or the other, not half of each.)
+        let mut held = lock(&self.inner.download_dir);
+        *held = dir;
+        self.inner.sorted.store(true, Ordering::Relaxed);
+    }
+
+    /// The same, as the Android app calls it for the Downloads folder.
+    pub fn set_sorted_dir(&self, downloads: PathBuf) {
+        self.set_download_dir(downloads);
     }
 
     /// Writes the download list and progress to disk now.
@@ -1030,6 +1112,11 @@ impl Drop for Engine {
             std::thread::sleep(Duration::from_millis(10));
         }
         save_state(&self.inner);
+        // The router is told to close what it opened; one that doesn't answer isn't waited for long.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !self.inner.doors.closed() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_timeout(Duration::from_secs(1));
         }
@@ -1047,7 +1134,7 @@ impl Drop for Engine {
 /// Whether the app, without any sign-in, is given a file of just this size for the link.
 async fn same_file(networks: &[Arc<NetRt>], url: &str, size: u64) -> bool {
     // All at once, within what the extension waits: the first that gets an answer has it.
-    let mut asks: futures_util::stream::FuturesUnordered<_> = networks.iter().map(|n| tokio::time::timeout(Duration::from_secs(8), probe(&n.client, url))).collect();
+    let mut asks: futures_util::stream::FuturesUnordered<_> = networks.iter().map(|n| tokio::time::timeout(Duration::from_secs(8), crate::net::counted(&n.sent, probe(&n.client, url)))).collect();
     while let Some(answer) = futures_util::StreamExt::next(&mut asks).await {
         if let Ok(Ok(seen)) = answer {
             return !seen.html && seen.total_bytes == Some(size);
@@ -1117,6 +1204,7 @@ fn push_with(inner: &Inner, url: &str, file_name: String, choices: Choices) -> D
         uploaded: 0,
         seeding: false,
         waiting: false,
+        unanswered: false,
         put_back: 0,
         safe_blocks: None,
         running: false,
@@ -1217,6 +1305,23 @@ fn named_link(url: &str) -> Option<Named> {
     Some(Named { link: link.to_string(), name: read(name), post })
 }
 
+/// The post a further file of a post is from, when its link says so.
+pub(crate) fn post_of(link: &str) -> Option<String> {
+    named_link(link)?.post.map(|(post, _)| post)
+}
+
+/// The folder for a new download, and whether it is one of the sorted ones.
+fn chosen_dir(inner: &Inner) -> (PathBuf, bool) {
+    let dir = lock(&inner.download_dir);
+    (dir.clone(), inner.sorted.load(Ordering::Relaxed))
+}
+
+/// Where a file of this name goes.
+fn folder_for(inner: &Inner, link: &str, name: &str) -> PathBuf {
+    let (dir, sorted) = chosen_dir(inner);
+    if sorted { crate::folders::for_file(&dir, link, name) } else { dir }
+}
+
 struct Named {
     link: String,
     name: String,
@@ -1231,7 +1336,7 @@ async fn ask_post(networks: &[Arc<NetRt>], cancel: &CancellationToken, post: &st
         let answer = tokio::select! {
             _ = cancel.cancelled() => return Err("Stopped".to_string()),
             _ = network.stop.cancelled() => continue,
-            answer = tokio::time::timeout(SILENT_AFTER * 2, crate::social::resolve(&network.client, post, compatible)) => answer,
+            answer = tokio::time::timeout(SILENT_AFTER * 2, crate::net::counted(&network.sent, crate::social::resolve(&network.client, post, compatible))) => answer,
         };
         match answer {
             Ok(Ok(found)) if !found.is_empty() => return Ok(found),
@@ -1292,6 +1397,7 @@ fn view_of(dl: &Dl) -> DownloadView {
         uploaded_bytes: dl.uploaded,
         seeding: dl.seeding,
         waiting: dl.waiting && dl.status.is_active(),
+        unanswered: dl.unanswered && dl.status.is_active() && !dl.waiting,
         networks: dl.choices.networks.clone(),
         files: dl
             .files
@@ -1347,6 +1453,7 @@ fn restore_download(saved: SavedDownload) -> Option<DlHandle> {
         uploaded: saved.uploaded,
         seeding: false,
         waiting: false,
+        unanswered: false,
         put_back: 0,
         safe_blocks: None,
         running: false,
@@ -1363,14 +1470,29 @@ fn carried(state: &State, id: &str) -> u64 {
     [&state.counters, &state.sent].iter().filter_map(|by| by.get(id)).map(|c| c.load(Ordering::Relaxed)).sum()
 }
 
-/// What a network has carried in the current counting period.
+/// What a network has carried in the current counting period, as the phone company counts it: with
+/// what the data is wrapped in. Some 52 bytes of addresses go with each 1,400 of data (3.6%), and
+/// word that it has arrived goes back, so a twentieth is added.
+/// shortcut: worked out, not measured; to be checked against a phone's own count.
+fn data_used_as(state: &State, id: &str) -> u64 {
+    let now = carried(state, id).saturating_sub(state.data_offset.get(id).copied().unwrap_or(0));
+    state.data_base.get(id).copied().unwrap_or(0) + now + now / 20
+}
+
+/// The ids that have a count, each once: all of them, or those that are the same network as `id`.
+fn counted_ids(state: &State, id: Option<&str>) -> std::collections::BTreeSet<String> {
+    let name = |id: &str| state.same.as_ref().map_or_else(|| id.to_string(), |same| same(id));
+    let wanted = id.map(name);
+    state.data_base.keys().chain(state.counters.keys()).filter(|known| wanted.as_ref().is_none_or(|wanted| *wanted == name(known))).cloned().collect()
+}
+
+/// The same under every name the network goes by.
 fn data_used(state: &State, id: &str) -> u64 {
-    let now = carried(state, id);
-    state.data_base.get(id).copied().unwrap_or(0) + now.saturating_sub(state.data_offset.get(id).copied().unwrap_or(0))
+    counted_ids(state, Some(id)).iter().map(|id| data_used_as(state, id)).sum()
 }
 
 fn reset_used(state: &mut State, id: Option<&str>) {
-    let ids: Vec<String> = state.data_base.keys().chain(state.counters.keys()).filter(|known| id.is_none_or(|id| id == *known)).cloned().collect();
+    let ids = counted_ids(state, id);
     for id in ids {
         state.data_base.remove(&id);
         let now = carried(state, &id);
@@ -1412,7 +1534,7 @@ fn save_state(inner: &Inner) {
             next_id: state.next_id,
             speed_limit: inner.limit.get(),
             max_active: Some(state.max_active),
-            data_used: state.data_base.keys().chain(state.counters.keys()).map(|id| (id.clone(), data_used(&state, id))).filter(|(_, used)| *used > 0).collect(),
+            data_used: counted_ids(&state, None).into_iter().map(|id| (id.clone(), data_used_as(&state, &id))).filter(|(_, used)| *used > 0).collect(),
             data_key: state.data_key,
             data_period: state.data_period,
             downloads: state
@@ -1486,6 +1608,16 @@ fn clean_up_removed(dl: &Dl) {
     // whatever is in it: the user may have put something there. One that was cancelled goes too,
     // when it had a place of its own.
     let cancelled = dl.status != Status::Completed && dl.place.is_some();
+    if torrent_link(&dl.url) {
+        let folder = torrent_folder(&dl.path, &dl.files);
+        for (name, ..) in &dl.files {
+            let file = folder.join(name);
+            let part = crate::names::unfinished(&file);
+            if part != file && std::fs::remove_file(part).is_ok() {
+                remove_empty_folders(&file, dl.place.as_ref().unwrap_or(&dl.path));
+            }
+        }
+    }
     if torrent_link(&dl.url) && (dl.removed == Some(true) || cancelled) {
         let many = dl.files.len() > 1;
         let folder = torrent_folder(&dl.path, &dl.files);
@@ -1498,6 +1630,7 @@ fn clean_up_removed(dl: &Dl) {
             remove_empty_folders(&file, top);
         }
     }
+    crate::folders::tidy(dl.place.as_ref().unwrap_or(&dl.path));
 }
 
 fn remove_file_and_empty_folders(file: &Path, top: &Path) {
@@ -1506,7 +1639,7 @@ fn remove_file_and_empty_folders(file: &Path, top: &Path) {
 }
 
 /// Removes the folders `file` was in, as far up as `top`, that have nothing in them now.
-fn remove_empty_folders(file: &Path, top: &Path) {
+pub(crate) fn remove_empty_folders(file: &Path, top: &Path) {
     for up in file.ancestors().skip(1).take_while(|up| up.starts_with(top)) {
         // (Finder's own note about a folder doesn't count as something in it.)
         if !std::fs::read_dir(up).is_ok_and(|mut all| all.all(|e| e.is_ok_and(|e| e.file_name() == ".DS_Store"))) {
@@ -1645,6 +1778,7 @@ async fn engine_ticker(inner: Arc<Inner>) {
                 last_network_scan = Instant::now();
                 if let Ok(networks) = tokio::task::spawn_blocking(list_networks).await {
                     if networks_changed(&mut lock(&inner.state), networks) {
+                        look_again(&inner);
                         wake(&inner);
                     }
                 }
@@ -1659,6 +1793,11 @@ fn net_key(network: &Network) -> String {
     // Bound to the device, IPv6 connections survive the addresses being changed now and then
     // for privacy; that is not a reason to start them all again.
     if network.address.is_ipv6() && crate::net::binds(&network.id) { format!("{}@v6", network.id) } else { format!("{}@{}", network.id, network.address) }
+}
+
+/// With another network a link that led to nothing may lead somewhere.
+fn look_again(inner: &Inner) {
+    lock(&inner.previews).retain(|_, found| !matches!(found, crate::preview::Preview::Nothing));
 }
 
 /// Takes in what is connected now. Returns whether that is anything new.
@@ -1739,9 +1878,10 @@ fn networks_in_use(inner: &Inner) -> Result<Vec<Arc<NetRt>>, String> {
         let over = state.over.entry(id.clone()).or_default().clone();
         let sent = state.sent.entry(id.clone()).or_default().clone();
         let stuck = state.stuck.entry(key.clone()).or_default().clone();
+        let door = state.doors.entry(key.clone()).or_default().clone();
         let stop = state.stops.entry(key.clone()).or_default().clone();
         let pace = state.paces.entry(id.clone()).or_default().clone();
-        out.push(Arc::new(NetRt { id, pace, key, address: network.map(|n| n.address), stop, client, counter, sent, over, stuck }));
+        out.push(Arc::new(NetRt { id, pace, key, address: network.map(|n| n.address), stop, client, counter, sent, over, stuck, door }));
     }
     Ok(out)
 }
@@ -1750,8 +1890,16 @@ fn networks_in_use(inner: &Inner) -> Result<Vec<Arc<NetRt>>, String> {
 fn networks_for(inner: &Inner, handle: &DlHandle) -> Result<Vec<Arc<NetRt>>, String> {
     let only = lock(handle).choices.networks.clone();
     let mut networks = networks_in_use(inner)?;
-    networks.retain(|n| only.as_ref().is_none_or(|only| only.contains(&n.id)));
+    let state = lock(&inner.state);
+    networks.retain(|n| may_use(&state, only.as_deref(), &n.id));
+    drop(state);
     Ok(networks)
+}
+
+/// Whether a download that was given the networks `only` may use this one, under any name it goes by.
+fn may_use(state: &State, only: Option<&[String]>, id: &str) -> bool {
+    let name = |id: &str| state.same.as_ref().map_or_else(|| id.to_string(), |same| same(id));
+    only.is_none_or(|only| only.iter().any(|chosen| chosen == id || name(chosen) == name(id)))
 }
 
 /// Whether a network that isn't connected now may be used and has data left: with the ones there
@@ -1759,7 +1907,7 @@ fn networks_for(inner: &Inner, handle: &DlHandle) -> Result<Vec<Arc<NetRt>>, Str
 fn room_elsewhere(inner: &Inner, handle: &DlHandle) -> bool {
     let only = lock(handle).choices.networks.clone();
     let state = lock(&inner.state);
-    state.away.iter().any(|n| only.as_ref().is_none_or(|only| only.contains(&n.id)) && !state.networks_off.contains(&n.id) && !state.over.get(&n.id).is_some_and(|over| over.load(Ordering::Relaxed)))
+    state.away.iter().any(|n| may_use(&state, only.as_deref(), &n.id) && !state.networks_off.contains(&n.id) && !state.over.get(&n.id).is_some_and(|over| over.load(Ordering::Relaxed)))
 }
 
 /// The same network's place in a download, but not bound to its way out to the internet.
@@ -1964,6 +2112,24 @@ fn in_plain_words(why: String) -> String {
     said().unwrap_or(why)
 }
 
+/// The library's word on what went wrong, which can be ten lines long, as one that can be shown.
+fn torrent_trouble(error: &str) -> String {
+    if error.contains("valid magnet URL") {
+        return "the magnet link is broken, or a part of it is missing".to_string();
+    }
+    // The last line is the cause itself ("    1: ENOSPC: No space left on device").
+    let last = error.trim().lines().last().unwrap_or("").trim();
+    let last = last.split_once(": ").filter(|(number, _)| number.parse::<u32>().is_ok()).map_or(last, |(_, rest)| rest);
+    // (Writing gives these names, and not a number that `in_plain_words` knows.)
+    #[cfg(unix)]
+    for (name, code) in [("ENOSPC", libc::ENOSPC), ("EDQUOT", libc::EDQUOT), ("EACCES", libc::EACCES), ("EROFS", libc::EROFS), ("EFBIG", libc::EFBIG)] {
+        if last.contains(name) {
+            return std::io::Error::from_raw_os_error(code).to_string();
+        }
+    }
+    last.to_string()
+}
+
 async fn run_download(inner: Arc<Inner>, handle: DlHandle, cancel: CancellationToken) {
     // A panic (in a library, say) is a failed download, not one that stays "starting" for ever.
     let began = Instant::now();
@@ -2001,6 +2167,7 @@ async fn run_download(inner: Arc<Inner>, handle: DlHandle, cancel: CancellationT
     dl.speed = 0.0;
     dl.running = false;
     dl.waiting = false;
+    dl.unanswered = false;
     dl.safe_blocks = None;
     dl.cancel = None;
     if result.is_ok() {
@@ -2055,7 +2222,13 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
     let asked: std::collections::HashSet<String> = networks.iter().map(|n| n.key.clone()).collect();
     let mut url = lock(handle).url.clone();
     if torrent_link(&url) {
-        return run_torrent(inner, handle, cancel, networks, &url).await;
+        loop {
+            let done = run_torrent(inner, handle, cancel, networks, &url).await;
+            if done.as_ref().err().is_none_or(|why| why != ANEW) {
+                return done;
+            }
+            networks = networks_to_start(inner, handle, cancel).await?;
+        }
     }
     // This computer, or another on the user's own network, is reached the way the system knows,
     // not through each network's way to the internet.
@@ -2138,7 +2311,7 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
         for network in &networks {
             videos = tokio::select! {
                 _ = cancel.cancelled() => return Err(cancelled()),
-                videos = crate::youtube::playlist(&network.client, &id) => videos,
+                videos = crate::net::counted(&network.sent, crate::youtube::playlist(&network.client, &id)) => videos,
             };
             if videos.is_ok() {
                 break;
@@ -2154,7 +2327,7 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
         // only work from the address that asked.
         // What it has begun with, so that it goes on with the same streams while they are there.
         let begun = Some(lock(handle)).filter(|dl| dl.downloaded() > 0).and_then(|dl| dl.validator.clone());
-        let mut asks: futures_util::stream::FuturesUnordered<_> = networks.iter().map(|n| async { (n.id.clone(), crate::youtube::resolve(&n.client, &id, prefs, begun.as_deref()).await) }).collect();
+        let mut asks: futures_util::stream::FuturesUnordered<_> = networks.iter().map(|n| async { (n.id.clone(), crate::net::counted(&n.sent, crate::youtube::resolve(&n.client, &id, prefs, begun.as_deref())).await) }).collect();
         let mut until = tokio::time::Instant::now() + SILENT_AFTER;
         let mut answers: Vec<(String, crate::youtube::Video)> = Vec::new();
         last_error = "YouTube didn't answer".to_string();
@@ -2188,7 +2361,7 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
         if let Some(network) = networks.first() {
             texts = tokio::select! {
                 _ = cancel.cancelled() => return Err(cancelled()),
-                texts = crate::youtube::fetch_captions(&network.client, &video) => texts,
+                texts = crate::net::counted(&network.sent, crate::youtube::fetch_captions(&network.client, &video)) => texts,
             };
         }
         let mut title = crate::probe::post_name(&video.channel, &video.title);
@@ -2240,6 +2413,7 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
     let mut pauses = [5u64, 15, 30, 60].into_iter();
     // Whether a link that turned out to be a web page has been read for the video it names.
     let mut looked = called.is_some() || !segments.is_empty();
+    let mut slips = 0;
     // A page came where there is part of a file already.
     let mut instead = false;
     // One that goes on is first looked for where it came from: a link can lead to another server
@@ -2251,7 +2425,7 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
     if let Some((from, total, validator)) = begun {
         let answer = tokio::select! {
             _ = cancel.cancelled() => return Err(cancelled()),
-            answer = tokio::time::timeout(SILENT_AFTER, probe(&networks[0].client, &from)) => answer,
+            answer = tokio::time::timeout(SILENT_AFTER, crate::net::counted(&networks[0].sent, probe(&networks[0].client, &from))) => answer,
         };
         probed = answer.ok().and_then(Result::ok).filter(|found| found.splittable && found.total_bytes == total && found.validator == validator);
     }
@@ -2264,7 +2438,7 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
         let answer = tokio::select! {
             _ = cancel.cancelled() => return Err(cancelled()),
             _ = network.stop.cancelled() => continue,
-            answer = tokio::time::timeout(SILENT_AFTER, probe(&network.client, &url)) => answer,
+            answer = tokio::time::timeout(SILENT_AFTER, crate::net::counted(&network.sent, probe(&network.client, &url))) => answer,
         };
         // A server that accepts the connection and then says nothing counts as unreachable.
         let Ok(answer) = answer else {
@@ -2273,14 +2447,14 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
         };
         match answer {
             Ok(found) => {
-                // A page where part of a file is already (a link that ran out, a sign-in page of the
-                // Wi-Fi) must not take its place. Another network may still get the file.
+                // A page where a file is known to be (a link that ran out, a sign-in page of the
+                // Wi-Fi) must not take its place, also when nothing of the file is here yet. Another network may still get the file.
                 let page = found.html && {
                     let dl = lock(handle);
                     let ext = dl.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
                     // (A page that names its video was read for it the first time too.)
                     let may_be = ["mp4", "webm", "mov", "m4a", "mp3", "wav", "", "html", "htm", "xhtml", "php", "asp", "aspx", "jsp"].contains(&ext.as_str());
-                    called.is_none() && dl.downloaded() > 0 && !may_be && (dl.total != found.total_bytes || dl.validator != found.validator)
+                    called.is_none() && !dl.path.as_os_str().is_empty() && !may_be && (dl.total != found.total_bytes || dl.validator != found.validator)
                 };
                 if page {
                     instead = true;
@@ -2291,7 +2465,7 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
                     looked = true;
                     let page = tokio::select! {
                         _ = cancel.cancelled() => return Err(cancelled()),
-                        page = tokio::time::timeout(SILENT_AFTER, crate::social::any_page(&network.client, &url)) => page,
+                        page = tokio::time::timeout(SILENT_AFTER, crate::net::counted(&network.sent, crate::social::any_page(&network.client, &url))) => page,
                     };
                     match page {
                         Ok(Ok(Some(files))) => {
@@ -2315,6 +2489,17 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
                             last_error = failed.ok().and_then(Result::err).unwrap_or_else(|| "The server didn't answer".to_string());
                             looked = false;
                             continue;
+                        }
+                        // Now it is a file: one of the two was a slip of the server's. It is asked
+                        // again, until it says the same twice.
+                        Ok(Ok(None)) => {
+                            slips += 1;
+                            if slips > 3 {
+                                instead = true;
+                                continue;
+                            }
+                            looked = false;
+                            continue 'ask;
                         }
                         // Any other page that can't be read is saved as any link is.
                         _ => {}
@@ -2407,8 +2592,8 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
     // (One of another length isn't the part these blocks are about.)
     let part_there = !unnamed && std::fs::metadata(&old_part).is_ok_and(|m| probed.total_bytes.is_none_or(|total| m.len() == total));
     let candidate = if unnamed {
-        let dir = lock(&inner.download_dir).clone();
-        Some(unique_path(&dir, &probed.file_name, &others(inner)))
+        let link = lock(handle).url.clone();
+        Some(unique_path(&folder_for(inner, &link, &probed.file_name), &probed.file_name, &others(inner)))
     } else {
         None
     };
@@ -2433,7 +2618,7 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
                 let lower = |p: &Path| p.to_string_lossy().to_lowercase();
                 dl.path = match candidate {
                     Some(path) if !taken.iter().any(|t| lower(t) == lower(&path)) => path,
-                    _ => unique_path(&lock(&inner.download_dir).clone(), &probed.file_name, &taken),
+                    _ => unique_path(&folder_for(inner, &dl.url, &probed.file_name), &probed.file_name, &taken),
                 };
                 dl.file_name = dl.path.file_name().map_or(probed.file_name.clone(), |n| n.to_string_lossy().into_owned());
             }
@@ -2605,7 +2790,7 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
             joining.spawn(async move {
                 let own = tokio::select! {
                     _ = fresh.stop.cancelled() => None,
-                    own = addresses_for(source, fresh.client.clone()) => own,
+                    own = crate::net::counted(&fresh.sent, addresses_for(source, fresh.client.clone())) => own,
                 };
                 (fresh, own)
             });
@@ -2639,7 +2824,7 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
                 renewing.spawn(async move {
                     let own = tokio::select! {
                         _ = network.stop.cancelled() => None,
-                        own = addresses_for(source, network.client.clone()) => own,
+                        own = crate::net::counted(&network.sent, addresses_for(source, network.client.clone())) => own,
                     };
                     (network.id.clone(), own)
                 });
@@ -2887,7 +3072,7 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
 #[allow(clippy::too_many_arguments)]
 async fn read_pieces(prefs: crate::youtube::VideoPrefs, cancel: &CancellationToken, networks: &[Arc<NetRt>], link: &str, name: Option<String>, probed: &mut Option<crate::probe::Probe>, segments: &mut Vec<Segment>, layout: &mut Option<crate::hls::Layout>, source: &mut Source) -> Result<Option<(String, String)>, String> {
     use crate::hls::{Found, Layout};
-    let mut asks: futures_util::stream::FuturesUnordered<_> = networks.iter().enumerate().map(|(i, n)| async move { (i, crate::hls::open(&n.client, link, prefs).await) }).collect();
+    let mut asks: futures_util::stream::FuturesUnordered<_> = networks.iter().enumerate().map(|(i, n)| async move { (i, crate::net::counted(&n.sent, crate::hls::open(&n.client, link, prefs)).await) }).collect();
     let mut best: Option<crate::hls::Stream> = None;
     let mut why = None;
     let mut told: Vec<Option<crate::hls::Stream>> = networks.iter().map(|_| None).collect();
@@ -3060,6 +3245,58 @@ pub fn torrent_link(url: &str) -> bool {
     lower.starts_with("magnet:") || lower.split(['?', '#']).next().is_some_and(|path| path.ends_with(".torrent"))
 }
 
+/// Why a torrent ends that is to begin again at once.
+const ANEW: &str = "It starts anew";
+
+/// Opens the doors of the networks torrents use now, and closes those that aren't needed.
+async fn keep_doors(inner: Arc<Inner>) {
+    let mut open: HashMap<String, crate::doors::Slot> = HashMap::new();
+    let mut later: HashMap<String, Instant> = HashMap::new();
+    loop {
+        tokio::select! {
+            _ = inner.shutdown.cancelled() => break,
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+        }
+        let wanted = inner.reachable.load(Ordering::Relaxed) && inner.doors.wanted();
+        let mut now = if wanted { networks_in_use(&inner).unwrap_or_default() } else { Vec::new() };
+        now.retain(|n| n.id != DEFAULT_WAY && !n.over.load(Ordering::Relaxed) && !n.stop.is_cancelled() && inner.doors.used(&n.id));
+        open.retain(|key, slot| {
+            let stays = now.iter().any(|n| n.key == *key);
+            if !stays {
+                *lock(slot) = None;
+            }
+            stays
+        });
+        for network in now {
+            if open.contains_key(&network.key) || later.get(&network.key).is_some_and(|until| Instant::now() < *until) {
+                continue;
+            }
+            let way = way_through(&network);
+            match inner.doors.open(&way.route, &way.client).await {
+                Ok(door) => {
+                    *lock(&network.door) = Some(door);
+                    open.insert(network.key.clone(), network.door.clone());
+                }
+                Err(e) => {
+                    eprintln!("door on {}: {e}", network.id);
+                    later.insert(network.key.clone(), Instant::now() + ASK_AGAIN);
+                }
+            }
+        }
+        // A torrent engine that takes connections listens, if only on this computer: not for longer
+        // than something uses it.
+        let idle: Vec<_> = {
+            let mut sessions = inner.torrents.lock().await;
+            let idle: Vec<String> = sessions.iter().filter(|(_, (session, relay))| session.listen_addr().is_some() && Arc::strong_count(relay) == 1).map(|(key, _)| key.clone()).collect();
+            idle.into_iter().filter_map(|key| sessions.remove(&key)).collect()
+        };
+        for (session, _) in idle {
+            session.stop().await;
+        }
+    }
+    open.values().for_each(|slot| *lock(slot) = None);
+}
+
 /// Tells the relay a torrent's peer list is gone, however its run ends.
 struct OwnPort(Arc<crate::relay::Relay>, u16);
 impl Drop for OwnPort {
@@ -3081,9 +3318,13 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
         dl.path.parent().filter(|_| dl.path.file_name().is_some_and(|n| n.to_string_lossy() == dl.file_name)).map(Path::to_path_buf)
     };
     let fresh = placed.is_none();
-    let dir = placed.unwrap_or_else(|| lock(&inner.download_dir).clone());
-    // Those that keep to networks of their own have a relay of their own too.
-    let key = format!("{}{:?}", dir.display(), lock(handle).choices.networks);
+    let (chosen, sorted) = chosen_dir(inner);
+    let dir = placed.unwrap_or_else(|| chosen.clone());
+    // Those that keep to networks of their own have a relay of their own too. (Not a folder: the same
+    // torrent added twice is only noticed within one engine. Each says itself where its files go.)
+    let reachable = inner.reachable.load(Ordering::Relaxed);
+    let key = format!("{reachable}{:?}", lock(handle).choices.networks);
+    let nowhere = inner.config.data_dir.clone();
     let (session, relay) = {
         let mut sessions = inner.torrents.lock().await;
         match sessions.get(&key) {
@@ -3097,10 +3338,12 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
                     persistence: None,
                     fastresume: false,
                     disable_local_service_discovery: true,
+                    // Only from this computer: those from outside come through a door of ours.
+                    listen: reachable.then(|| librqbit::ListenerOptions { listen_addr: (std::net::Ipv4Addr::LOCALHOST, 0).into(), ipv4_only: true, ..Default::default() }),
                     client_name_and_version: Some("BandwidthGoblin".to_string()),
                     ..Default::default()
                 };
-                let session = Session::new_with_opts(dir.clone(), options).await.map_err(|e| format!("The torrent engine couldn't start: {e:#}"))?;
+                let session = Session::new_with_opts(nowhere.clone(), options).await.map_err(|e| format!("The torrent engine couldn't start: {e:#}"))?;
                 sessions.insert(key, (session.clone(), relay.clone()));
                 (session, relay)
             }
@@ -3135,6 +3378,7 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
             }
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(failed)? {
+                networks[0].sent.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 bytes.extend_from_slice(&chunk);
                 if bytes.len() > MOST_TORRENT_FILE {
                     return Err("That file is too big to be a torrent file".to_string());
@@ -3169,13 +3413,14 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
     let listed = loop {
         tokio::select! {
             _ = cancel.cancelled() => return Err(cancelled()),
-            listed = &mut listing => break listed.map_err(|e| format!("The torrent couldn't be started: {e:#}"))?,
+            listed = &mut listing => break listed.map_err(|e| format!("The torrent couldn't be started: {}", torrent_trouble(&format!("{e:#}"))))?,
             _ = tokio::time::sleep(Duration::from_millis(500)) => { follow_networks(inner, handle, &mut networks, &relay, &search); }
         }
         // It would keep others from their turn for ever. (Time without any network doesn't count.)
         if lock(handle).waiting {
             begun = Instant::now();
         }
+        unanswered(inner, handle, begun.elapsed() > UNANSWERED_AFTER);
         if begun.elapsed() > NOBODY_AFTER {
             return Err("Nobody seems to have this torrent right now. Try it again later".to_string());
         }
@@ -3185,7 +3430,9 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
     // that is dropped later) or, on Windows, names another drive. Nothing of such a torrent is written.
     // (Under Windows' rules each part of a name is made to fit first, so none can be a way out.)
     let theirs: Vec<String> = listed.info.iter_file_details().map(|f| f.filename.to_pathbuf().to_string_lossy().into_owned()).collect();
-    let names = if crate::names::windows() { crate::names::on_windows(listed.info.iter_file_details().map(|f| f.filename.iter_components().map(|c| c.into_owned()).collect())) } else { theirs.clone() };
+    let names = if crate::names::windows() { crate::names::on_windows(listed.info.iter_file_details().map(|f| f.filename.iter_components().map(|c| c.into_owned()).collect())) } else { theirs };
+    // A file that is called .bgpart in the torrent itself would be taken for its neighbour's part.
+    let names: Vec<String> = names.into_iter().map(|name| if name.to_lowercase().ends_with(PART_SUFFIX) { name + "_" } else { name }).collect();
     let climbs = listed.info.iter_file_details().any(|f| f.filename.iter_components().any(|c| matches!(c.trim(), "." | "..")));
     if climbs || !names.iter().all(|name| stays_inside(Path::new(name))) {
         return Err("This torrent isn't safe: it has files that would go outside its folder".to_string());
@@ -3195,17 +3442,19 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
     }
     let inside: Vec<(String, u64, u64)> = names.iter().zip(listed.info.iter_file_details()).map(|(name, f)| (name.clone(), f.len, 0)).collect();
     let count = inside.len();
+    // Which of the sorted folders it goes into is known only now.
+    let home = if fresh && sorted { crate::folders::for_torrent(&chosen, &inside) } else { dir.clone() };
     // The disk is asked before the list is locked, as for any other file.
     let place_for = |taken: &[PathBuf]| match &inside[..] {
         // Never over something that is there already, whoever's it is.
         [(name, ..)] => {
-            let top = Path::new(name).iter().next().map_or_else(|| dir.join("Torrent"), |first| dir.join(first));
-            let free = top.symlink_metadata().is_err() && unique_folder(&dir, &top.file_name().unwrap_or_default().to_string_lossy(), 0, taken) == top;
-            if free { top } else { unique_folder(&dir, &Path::new(name).file_stem().unwrap_or_default().to_string_lossy(), 1, taken) }
+            let top = Path::new(name).iter().next().map_or_else(|| home.join("Torrent"), |first| home.join(first));
+            let free = top.symlink_metadata().is_err() && !part_path(&top).exists() && unique_folder(&home, &top.file_name().unwrap_or_default().to_string_lossy(), 0, taken) == top;
+            if free { top } else { unique_folder(&home, &Path::new(name).file_stem().unwrap_or_default().to_string_lossy(), 1, taken) }
         }
         _ => {
-            let name = listed.output_folder.strip_prefix(&dir).ok().and_then(|n| n.to_str()).filter(|n| !n.is_empty()).unwrap_or("Torrent");
-            unique_folder(&dir, &crate::probe::sanitize_file_name(name), 0, taken)
+            let name = listed.output_folder.strip_prefix(&nowhere).ok().and_then(|n| n.to_str()).filter(|n| !n.is_empty()).unwrap_or("Torrent");
+            unique_folder(&home, &crate::probe::sanitize_file_name(name), 0, taken)
         }
     };
     let folder = loop {
@@ -3223,7 +3472,7 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
         if let Some(place) = place {
             dl.path = match &inside[..] {
                 // A single file goes into the download folder, or into a folder of its own there.
-                [(name, ..)] if dir.join(name).starts_with(&place) => dir.join(name),
+                [(name, ..)] if home.join(name).starts_with(&place) => home.join(name),
                 [(name, ..)] => place.join(name),
                 _ => place.clone(),
             };
@@ -3241,18 +3490,30 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
         lock(handle).chosen = applied.clone();
     }
     save_state(inner);
+    // One begun before unfinished files had a name of their own gets it now. (Only where all of the
+    // place is the torrent's: else the file could be the user's. One that wasn't wanted is shorter.)
+    let ours = lock(handle).place.is_none();
+    if !fresh && !ours {
+        for (name, size, _) in lock(handle).files.iter().filter(|(_, size, had)| had < size) {
+            let file = folder.join(name);
+            let part = crate::names::unfinished(&file);
+            if !part.exists() && std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= *size) {
+                let _ = std::fs::rename(&file, part);
+            }
+        }
+    }
     let whole = crate::trackers::file_with(&listed.torrent_bytes, &search.link).ok_or_else(unreadable)?;
     let options = AddTorrentOptions {
         overwrite: true,
         only_files: applied.clone(),
         output_folder: Some(folder.to_string_lossy().into_owned()),
         initial_peers: Some(listed.seen_peers),
-        storage_factory: (names != theirs).then(|| crate::names::Named(Arc::new(names)).boxed()),
+        storage_factory: Some(crate::names::Named { folder: folder.clone(), names: Arc::new(names), ours }.boxed()),
         ..Default::default()
     };
     let added = tokio::select! {
         _ = cancel.cancelled() => return Err(cancelled()),
-        added = session.add_torrent(AddTorrent::from_bytes(whole), Some(options)) => added.map_err(|e| format!("The torrent couldn't be started: {e:#}"))?,
+        added = session.add_torrent(AddTorrent::from_bytes(whole), Some(options)) => added.map_err(|e| format!("The torrent couldn't be started: {}", torrent_trouble(&format!("{e:#}"))))?,
     };
     // Two entries on one torrent would stop each other's when either is paused or removed.
     if matches!(added, librqbit::AddTorrentResponse::AlreadyManaged(..)) {
@@ -3266,6 +3527,7 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
     if torrent.with_metadata(|m| m.info.info().private).unwrap_or(false) {
         search.set_private();
     }
+    let _hosting = session.listen_addr().filter(|_| reachable).map(|at| inner.doors.host(torrent.info_hash().0, at.port(), relay.clone()));
     let sent_before = lock(handle).uploaded;
     // What came from peers now, beyond what was on the disk already.
     let mut fetched = 0;
@@ -3275,6 +3537,8 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
     let mut last: Option<(u64, Instant)> = None;
     let mut seen = relay.carried();
     let mut heard: (u64, Instant) = (seen.values().sum(), Instant::now());
+    // When data last came; `heard` also starts anew each time everyone is asked again.
+    let mut fed = Instant::now();
     // What each network brought, carried over from an earlier run when it still adds up.
     let mut by: std::collections::BTreeMap<String, u64> = lock(handle).blocks.first().map(|b| b.by_network.clone()).unwrap_or_default();
     let mut names: Vec<(String, u64)> = Vec::new();
@@ -3288,7 +3552,12 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
         let come: u64 = relay.carried().values().sum();
         if come >= heard.0 + 16 * 1024 {
             heard = (come, Instant::now());
+            fed = Instant::now();
         }
+        if waited || matches!(torrent.stats().state, librqbit::TorrentStatsState::Initializing { .. }) {
+            fed = Instant::now();
+        }
+        unanswered(inner, handle, fed.elapsed() > UNANSWERED_AFTER);
         let quiet = heard.1.elapsed() > QUIET_FOR && !matches!(torrent.stats().state, librqbit::TorrentStatsState::Initializing { .. });
         if (waited || quiet) && !networks.is_empty() {
             heard.1 = Instant::now();
@@ -3304,6 +3573,10 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
         if !networks.is_empty() && networks.iter().all(|n| n.over.load(Ordering::Relaxed)) && !elsewhere {
             let _ = session.delete(torrent.id().into(), false).await;
             return Err(ALL_AT_LIMIT.to_string());
+        }
+        if inner.reachable.load(Ordering::Relaxed) != reachable {
+            let _ = session.delete(torrent.id().into(), false).await;
+            return Err(ANEW.to_string());
         }
         // A changed choice of files is passed on.
         let wanted = lock(handle).chosen.clone();
@@ -3323,7 +3596,7 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
         }
         if let Some(error) = stats.error {
             let _ = session.delete(torrent.id().into(), false).await;
-            return Err(format!("The torrent stopped: {error}"));
+            return Err(format!("The torrent stopped: {}", torrent_trouble(&error.to_string())));
         }
         if names.is_empty() {
             names = inside.iter().map(|(name, len, _)| (name.clone(), *len)).collect();
@@ -3391,9 +3664,10 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
                 by_network: by.clone(),
             }];
         }
-        // A file that is whole can be opened, so it gets its mark now and not with the last one.
+        // A file that is whole gets its name and its mark now and not with the last one: it can be opened.
         for (i, (name, size)) in names.iter().enumerate() {
-            if stats.file_progress.get(i).is_some_and(|had| had >= size) && marked.insert(i) {
+            if stats.file_progress.get(i).is_some_and(|had| had >= size) && !marked.contains(&i) && name_whole(&folder.join(name), false).is_ok() {
+                marked.insert(i);
                 mark_from_internet(&folder.join(name));
             }
         }
@@ -3411,6 +3685,12 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
             }
             _ = tokio::time::sleep(Duration::from_millis(500)) => {}
         }
+    }
+    // One that couldn't be given its name while it was open.
+    let unnamed: Vec<PathBuf> = names.iter().enumerate().filter(|(i, (_, size))| !marked.contains(i) && torrent.stats().file_progress.get(*i).is_some_and(|had| had >= size)).map(|(_, (name, _))| folder.join(name)).collect();
+    if !unnamed.is_empty() {
+        let _ = session.delete(torrent.id().into(), false).await;
+        tokio::task::spawn_blocking(move || unnamed.iter().try_for_each(|file| name_whole(file, true))).await.map_err(|e| e.to_string())??;
     }
     {
         let dl = lock(handle);
@@ -3443,6 +3723,13 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
     // The library makes every file, also those that weren't wanted: they look real and hold
     // nothing, or only what a neighbour's piece brought along.
     let dl = lock(handle);
+    for (name, ..) in &dl.files {
+        let file = folder.join(name);
+        let part = crate::names::unfinished(&file);
+        if part != file && std::fs::remove_file(part).is_ok() {
+            remove_empty_folders(&file, dl.place.as_ref().unwrap_or(&dl.path));
+        }
+    }
     if let (Some(place), Some(chosen)) = (&dl.place, &dl.chosen) {
         let chosen: std::collections::HashSet<usize> = chosen.iter().copied().collect();
         for (i, (name, size, had)) in dl.files.iter().enumerate() {
@@ -3454,10 +3741,30 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
     Ok(())
 }
 
+/// Gives a torrent's file its real name, now that it is whole; never in place of another file.
+/// `patient`: when a virus scanner holds it, that is waited for.
+fn name_whole(file: &Path, patient: bool) -> Result<(), String> {
+    let part = crate::names::unfinished(file);
+    if part == file || !part.exists() {
+        return Ok(());
+    }
+    if file.symlink_metadata().is_ok() {
+        return Err(format!("There is another file called {} in its place. Move that one away, then try again", file.file_name().unwrap_or_default().to_string_lossy()));
+    }
+    if patient { move_file(&part, file) } else { std::fs::rename(&part, file) }.map_err(|e| format!("Couldn't give the finished file its name: {e}"))
+}
+
+/// Notes whether a torrent has gone without an answer for a while.
+fn unanswered(inner: &Inner, handle: &DlHandle, now: bool) {
+    if std::mem::replace(&mut lock(handle).unanswered, now) != now {
+        wake(inner);
+    }
+}
+
 /// The network as torrents use it.
 fn way_through(network: &NetRt) -> crate::trackers::Way {
     crate::trackers::Way {
-        route: crate::relay::Route { id: network.id.clone(), address: network.address, counter: network.counter.clone(), sent: network.sent.clone(), closed: network.over.clone(), gone: network.stop.clone(), pace: network.pace.clone() },
+        route: crate::relay::Route { id: network.id.clone(), address: network.address, counter: network.counter.clone(), sent: network.sent.clone(), closed: network.over.clone(), gone: network.stop.clone(), pace: network.pace.clone(), door: network.door.clone() },
         client: network.client.clone(),
     }
 }
@@ -4132,6 +4439,66 @@ mod tests {
     }
 
     #[test]
+    fn a_network_that_is_renamed_keeps_its_data_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let network = |id: &str| Network { id: id.into(), label: id.into(), kind: crate::net::NetworkKind::Other, address: std::net::Ipv4Addr::LOCALHOST.into() };
+        let same = |id: &str| if id.starts_with("rmnet") { "mobile".to_string() } else { id.to_string() };
+        let spend = |engine: &Engine, id: &str, bytes: u64| lock(&engine.inner.state).counters.entry(id.into()).or_default().fetch_add(bytes, Ordering::Relaxed);
+        let used = |engine: &Engine, id: &str| engine.networks().iter().find(|n| n.network.id == id).unwrap().used_bytes;
+        {
+            let engine = idle_engine(dir.path());
+            engine.set_same_network(same);
+            engine.set_networks(vec![network("rmnet1"), network("wlan0")]);
+            spend(&engine, "rmnet1", 1000);
+            spend(&engine, "wlan0", 200);
+            assert_eq!((used(&engine, "rmnet1"), used(&engine, "wlan0")), (1050, 210));
+        }
+        // The app was closed, and the network has another name now.
+        let engine = idle_engine(dir.path());
+        engine.set_same_network(same);
+        engine.set_networks(vec![network("rmnet2"), network("wlan0")]);
+        spend(&engine, "rmnet2", 1000);
+        assert_eq!((used(&engine, "rmnet2"), used(&engine, "wlan0")), (2100, 210));
+        engine.set_data_caps([("rmnet2".to_string(), 2000)].into());
+        assert!(engine.networks().iter().find(|n| n.network.id == "rmnet2").unwrap().over_limit);
+        engine.reset_data_used(Some("rmnet2"));
+        assert_eq!((used(&engine, "rmnet2"), used(&engine, "wlan0")), (0, 210));
+    }
+
+    #[test]
+    fn a_download_keeps_to_its_network_when_that_is_renamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let network = |id: &str| Network { id: id.into(), label: id.into(), kind: crate::net::NetworkKind::Other, address: std::net::Ipv4Addr::LOCALHOST.into() };
+        let engine = idle_engine(dir.path());
+        engine.set_networks(vec![network("rmnet2"), network("wlan0")]);
+        let given = |ids: &[&str]| {
+            let choices = Choices { networks: Some(ids.iter().map(|id| id.to_string()).collect()), video: None };
+            engine.find(push_with(&engine.inner, "https://a.example/file.zip", "file.zip".into(), choices)).unwrap()
+        };
+        let (mobile, by_name, wifi) = (given(&["rmnet1"]), given(&["mobile"]), given(&["wlan0"]));
+        let uses = |dl: &DlHandle| networks_for(&engine.inner, dl).unwrap().iter().map(|n| n.id.clone()).collect::<Vec<_>>();
+        // Where nothing is said about names, another id is another network.
+        assert!(uses(&mobile).is_empty());
+        engine.set_same_network(|id| if id.starts_with("rmnet") { "mobile".into() } else { id.into() });
+        assert_eq!((uses(&mobile), uses(&by_name), uses(&wifi)), (vec!["rmnet2".to_string()], vec!["rmnet2".to_string()], vec!["wlan0".to_string()]));
+        // Gone for now, it is waited for under its new name too.
+        engine.set_networks(vec![network("wlan0")]);
+        assert!(uses(&mobile).is_empty() && room_elsewhere(&engine.inner, &mobile) && !room_elsewhere(&engine.inner, &wifi));
+    }
+
+    #[test]
+    fn a_look_that_found_nothing_is_tried_again_with_another_network() {
+        use crate::preview::Preview;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = idle_engine(dir.path());
+        let link = "https://a.example/x";
+        lock(&engine.inner.previews).insert(link.into(), Preview::Nothing);
+        assert!(matches!(engine.preview(link), Preview::Nothing));
+        engine.set_networks(vec![Network { id: "new".into(), label: "New".into(), kind: crate::net::NetworkKind::Other, address: std::net::Ipv4Addr::LOCALHOST.into() }]);
+        assert!(lock(&engine.inner.previews).is_empty());
+    }
+
+    #[test]
     fn cancelling_a_torrent_takes_only_what_it_made() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("Music (1)");
@@ -4167,6 +4534,13 @@ mod tests {
     fn disk_trouble_is_said_plainly() {
         let denied = std::io::Error::from_raw_os_error(if cfg!(windows) { 5 } else { 13 });
         assert_eq!(in_plain_words(format!("Couldn't create the file: {denied}")), "Couldn't create the file: the app may not write in this folder. Choose another one in Settings");
+        // As the torrent library puts it.
+        #[cfg(unix)]
+        for said in ["error writing to file 15 (\"\"x.mp3\"\")\n\nCaused by:\n    0: error calling pwritev\n    1: ENOSPC: No space left on device", "error writing: No space left on device (os error 28)"] {
+            assert_eq!(in_plain_words(format!("The torrent stopped: {}", torrent_trouble(said))).replace("error writing: ", ""), "The torrent stopped: the disk is full. Make some room, then try again");
+        }
+        assert_eq!(torrent_trouble("a\n\nCaused by:\n    0: b\n    1: tracker: gone"), "tracker: gone");
+        assert!(torrent_trouble("provided path is not a valid magnet URL: did not find infohash").contains("magnet link is broken"));
         for other in ["The server didn't answer", "Odd: thing (os error 9999)", "Odd (os error x)"] {
             assert_eq!(in_plain_words(other.to_string()), other);
         }

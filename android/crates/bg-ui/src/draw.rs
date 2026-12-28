@@ -112,6 +112,14 @@ fn seat(p: &Painter, anchor: Align2, rect: Rect, size: f32, weight: Weight) -> R
     }
 }
 
+/// The height a paragraph takes when wrapped to `max_width`.
+pub fn measure_paragraph(p: &Painter, s: &str, size: f32, weight: Weight, max_width: f32) -> f32 {
+    let format = TextFormat { font_id: font(size, weight), ..Default::default() };
+    let mut job = LayoutJob::single_section(s.to_owned(), format);
+    job.wrap = TextWrapping { max_width, ..Default::default() };
+    p.layout_job(job).size().y
+}
+
 pub fn measure(p: &Painter, s: &str, size: f32, weight: Weight, spacing: f32) -> Vec2 {
     galley(p, s, size, weight, Color32::WHITE, spacing, f32::INFINITY).size()
 }

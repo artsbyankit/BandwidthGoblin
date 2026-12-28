@@ -1,5 +1,45 @@
 # What changed
 
+## 2.1.3
+
+Downloads sorted into folders, more people for torrents, and fixes for every system. Your list and settings are kept.
+
+- **Downloads are sorted.** They go to `BandwidthGoblin` in your Downloads folder: videos and posts into a folder
+  with the site's name (YouTube, Instagram…), everything else into Videos, Photos, Music, Documents, Apps, Archives
+  or Other. A folder is made when the first file needs it. If you have chosen another folder, the same
+  is made inside that one. What you have already stays where it is.
+- **More people for torrents, on computers.** With "Let others connect to you" in Settings, others can connect to you too, and the
+  app also speaks uTP, which gets through where the usual way doesn't. It opens a port on your router while a torrent
+  runs, and closes it afterwards. Off unless you switch it on.
+- **You decide what the app may do.** A page at the first start explains each permission and why the app would like
+  it. Skip what you don't want, and change or take back any of it later in Settings, under Permissions.
+- **The monthly data count is more exact.** It now takes in what the app reads to find a video or look at a
+  link, and the addressing that is sent along with all data, as your phone company does. So a download
+  counts as about 5% more than the size of its file.
+- **An unfinished torrent no longer looks finished.** Its files end in `.bgpart` until each is whole, as other
+  downloads do, so a TV or a gallery doesn't show half a film. Torrents already on your list carry on.
+- A web page that a server sends by mistake is no longer saved in place of the file: the app asks again
+  until the server says the same twice.
+- When a torrent stops because the disk is full, or a magnet link is broken, that is said in plain words.
+- With several networks, a person sharing a torrent whom one network can't reach is now tried over the others too.
+- A link's title and picture are looked for again when a network is connected.
+- A link to a `.torrent` file shows the size of what is in it, not of the little file itself.
+- Android: a data limit keeps its count when Android gives the mobile network another name,
+  and a download that may only use mobile data carries on over it.
+- **Android: save to any folder.** Choose one with Android's own picker, in Settings or for a single download. The
+  app sees only the folders you pick. A file is moved there once it is whole.
+- Android: the app's own cat in the status bar.
+- Android: opening a `.torrent` file from a slow place such as Drive or Gmail no longer freezes the screen, and
+  two different files with the same name no longer replace each other.
+- Android: a link from a web page or another app always opens the sheet first, so nothing starts unasked.
+  What you send with Share still follows your setting.
+- Android: a download you resume yourself while Battery Saver is on keeps running.
+- Android: a folder picked for one download is used for that one only, "100%" no longer shows too early, long
+  messages wrap, and "Reset to defaults" keeps your data limits.
+- A torrent that nobody shares says so after half a minute, and goes on looking.
+- On a Mac an iPhone's hotspot is called that, and not "Ethernet" like the cable beside it.
+- A running torrent shows how many people it comes from, and no longer "0 streams".
+
 ## 2.1.2
 
 Wi-Fi and mobile data together on Android, and fixes for every system. Your list and settings are kept.

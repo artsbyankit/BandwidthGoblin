@@ -125,6 +125,7 @@ It hands the downloads your browser starts to the app, and finds the files of po
 ## What it does
 
 - Downloads one file over several networks at once, with pause, resume (also after a restart), a queue, a total speed limit, and a speed limit and a monthly data limit for each network (not counted while a VPN carries the traffic)
+- Downloads sorted for you, in `Downloads/BandwidthGoblin`: YouTube, Instagram and other sites each in their own folder, the rest in Videos, Photos, Music, Documents, Apps, Archives and Other. Choose another folder, and the same is made inside it
 - Torrents: magnet links and `.torrent` files. It never writes over a file you already have
 - YouTube videos, up to 4K with AV1 or VP9, with subtitles built in; or only the sound as M4A, MP3 or WAV
 - Public posts on X, Instagram, Facebook, Reddit and Pinterest, with every picture of a post

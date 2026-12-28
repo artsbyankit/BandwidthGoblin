@@ -527,7 +527,9 @@ impl Sheet {
                         // engine refuses (already there, say) is skipped.
                         for more in std::mem::take(&mut self.more) {
                             if more != url {
-                                let _ = backend.add_with(&more, start_now, &choices);
+                                if let Ok(id) = backend.add_with(&more, start_now, &choices) {
+                                    host.download_added(id, &trial.folder);
+                                }
                             }
                         }
                         *prefs = trial;

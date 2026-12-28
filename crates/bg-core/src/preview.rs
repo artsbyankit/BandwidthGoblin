@@ -113,6 +113,11 @@ async fn look_at(client: &reqwest::Client, link: &str, url: &url::Url, spent: &A
         });
     }
     let seen = crate::probe::probe(client, link).await.ok()?;
+    // What a torrent file brings is of interest, not the size of the little file itself.
+    if !seen.html && crate::engine::torrent_link(link) {
+        let (title, size) = crate::trackers::name_and_size(&read(client, link, 8 << 20, true, spent).await?)?;
+        return Some(Found { title: line(&title)?, from: url.host_str().map(str::to_owned), size: Some(size), page: false, picture: None });
+    }
     if !seen.html {
         return Some(Found { title: line(&seen.file_name)?, from: url.host_str().map(str::to_owned), size: seen.total_bytes, page: false, picture: None });
     }

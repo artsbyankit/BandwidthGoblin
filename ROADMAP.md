@@ -1,6 +1,6 @@
 # Plan for BandwidthGoblin
 
-Written 22 December 2026, updated 27 December for version 2.0. What works today is in [STATUS.md](STATUS.md); this is what comes next and why.
+Written 22 December 2026, updated 28 December for version 2.1.3. What works today is in [STATUS.md](STATUS.md); this is what comes next and why.
 
 **How to read it.** Work goes from step 1 down, but a step doesn't have to be finished before the next starts. Each item says what is wrong or missing, what to do, and how we know it is done. Size: **S** is one small change, **M** touches several parts, **L** is a project of its own.
 
@@ -53,14 +53,14 @@ Things already seen or strongly suspected.
 **Networks and data**
 
 - **2.1 Never use a switched-off network unasked.** Done: the download waits and carries on by itself. Still open: a button to use another network for once.
-- **2.2 Count every byte against a data limit (M).** Bytes from a slow part raced on two connections, from first checks of a link, and from reading web pages aren't counted, so the limit can be passed by a little. Done when the app's count is within 2% of the system's own for a mixed hour of downloads.
+- **2.2 Count every byte against a data limit.** Built. Before the 5% for addressing it is within 1% of macOS's own count for the app on files and streamed video. To do: compare a few hundred MB with a phone's own count.
 - **2.3 Clearer reason when a limit stops a download (S).** A download that can't be split says "every network" is at its limit when only its own one is.
 - **2.4 Windows: use IPv6 as well (M).** A network that has both IPv4 and IPv6 is used over IPv4 only.
 
 **Torrents**
 
 - **2.5 File names Windows can't have.** Built, and tested on a Mac under Windows' rules; not yet on Windows itself.
-- **2.6 Sharing that reaches people (M).** Nothing listens for incoming connections, so sharing only works with people the app can reach first. Listen on each network, ask the router for a port if the user agrees, and show whether it is reachable.
+- **2.6 Sharing that reaches people.** Built: with "Let others connect to you" the app listens on each network, asks the router for a port while a torrent runs, and speaks uTP too. Tested with a stand-in router. To do: try real routers, and show whether the port can be reached.
 - **2.7 Trackers that redirect (S).** A tracker's address is checked once; a redirect to an address inside the home network should be refused as well.
 - **2.8 Carry on sharing after a restart (S)**, up to the same limit.
 
@@ -77,6 +77,7 @@ Things already seen or strongly suspected.
 **Files**
 
 - **2.13 A page saved in place of a file.** Done: a page of a video or social site that can't be read now fails with the reason.
+- **2.14 An unfinished torrent looks finished.** Done: its files end in `.bgpart` until each is whole. Not yet tried on Windows, where a file is renamed while it is still open.
 
 ## Step 3: playlists, and video sites that hold up (2.2)
 

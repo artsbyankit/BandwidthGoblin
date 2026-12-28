@@ -296,14 +296,18 @@ pub fn list_networks() -> Vec<Network> {
         let phone: Option<String> = None;
         networks.push(Network { label: phone.or(port.cloned()).or_else(|| linux.1.filter(|_| cfg!(target_os = "linux")).map(String::from)).unwrap_or_else(|| iface.name.clone()), id: iface.name, kind, address });
     }
-    for network in &mut networks {
-        // An iPhone's hotspot hands out 172.20.10.x whatever macOS calls the port it is on.
-        if matches!(network.address, IpAddr::V4(v4) if v4.octets()[..3] == [172, 20, 10]) && network.kind == NetworkKind::Ethernet {
-            network.kind = NetworkKind::Usb;
-        }
-    }
+    networks.iter_mut().for_each(know_iphone);
     networks.sort_by(|a, b| a.id.cmp(&b.id));
     networks
+}
+
+/// An iPhone's hotspot hands out 172.20.10.x whatever the system calls the port it is on. Two
+/// networks called "Ethernet" can't be told apart.
+fn know_iphone(network: &mut Network) {
+    if matches!(network.address, IpAddr::V4(v4) if v4.octets()[..3] == [172, 20, 10]) && network.kind == NetworkKind::Ethernet {
+        network.kind = NetworkKind::Usb;
+        network.label = "iPhone hotspot".to_string();
+    }
 }
 
 /// A developer's test switch, set as an environment variable. Only builds made for testing look
@@ -391,6 +395,37 @@ fn builder() -> reqwest::ClientBuilder {
 /// An HTTP client that goes the way the system knows, for this computer and the user's own network.
 pub(crate) fn unbound_client() -> reqwest::Result<reqwest::Client> {
     builder().no_proxy().build()
+}
+
+tokio::task_local! {
+    /// Where the data of what is being asked right now is counted: its network's `sent`.
+    static SPENT: std::sync::Arc<std::sync::atomic::AtomicU64>;
+}
+
+/// Runs `ask`, and counts what [`spend`] is told of meanwhile towards `spent`.
+pub(crate) async fn counted<T>(spent: &std::sync::Arc<std::sync::atomic::AtomicU64>, ask: impl std::future::Future<Output = T>) -> T {
+    SPENT.scope(spent.clone(), ask).await
+}
+
+/// Counts bytes that came in answer to a question about a link, not as part of a download.
+pub(crate) fn spend(bytes: usize) {
+    let _ = SPENT.try_with(|spent| spent.fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed));
+}
+
+/// Reads an answer whole, and counts it.
+pub(crate) async fn body(response: reqwest::Response) -> reqwest::Result<Vec<u8>> {
+    let mut response = response;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        spend(chunk.len());
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// The same for JSON; `None` when it can't be read as such.
+pub(crate) async fn json(response: reqwest::Response) -> Option<serde_json::Value> {
+    serde_json::from_slice(&body(response).await.ok()?).ok()
 }
 
 /// An HTTP client whose every connection leaves through `network`. `None`: the OS default route.
@@ -510,6 +545,40 @@ fn bind_device(builder: reqwest::ClientBuilder, _device: &str) -> reqwest::Clien
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_iphones_hotspot_is_called_that() {
+        let known = |kind, address: &str| {
+            let mut network = Network { id: "en0".into(), label: "Ethernet".into(), kind, address: address.parse().unwrap() };
+            know_iphone(&mut network);
+            (network.kind, network.label)
+        };
+        assert_eq!(known(NetworkKind::Ethernet, "172.20.10.4"), (NetworkKind::Usb, "iPhone hotspot".to_string()));
+        assert_eq!(known(NetworkKind::Ethernet, "172.20.11.4"), (NetworkKind::Ethernet, "Ethernet".to_string()));
+        // On Wi-Fi it is a Wi-Fi network like any other.
+        assert_eq!(known(NetworkKind::Wifi, "172.20.10.4"), (NetworkKind::Wifi, "Ethernet".to_string()));
+    }
+
+    #[tokio::test]
+    async fn an_answer_read_for_a_network_is_counted_as_its_data() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let _ = client.read(&mut [0u8; 4096]).await;
+                let _ = client.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 7\r\n\r\n{\"a\":1}").await;
+            }
+        });
+        let (client, one, two) = (reqwest::Client::new(), std::sync::Arc::default(), std::sync::Arc::default());
+        let ask = || async { json(client.get(&url).send().await.unwrap()).await };
+        let (first, _) = tokio::join!(counted(&one, ask()), counted(&two, async { (ask().await, ask().await) }));
+        assert_eq!(first.unwrap()["a"], 1);
+        // Outside of a count it is read all the same.
+        assert!(ask().await.is_some());
+        let read = |n: &std::sync::Arc<std::sync::atomic::AtomicU64>| n.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!((read(&one), read(&two)), (7, 14));
+    }
 
     #[test]
     fn knows_when_the_internet_points_inside() {

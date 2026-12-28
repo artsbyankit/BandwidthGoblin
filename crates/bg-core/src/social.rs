@@ -116,6 +116,7 @@ async fn fetch(client: &reqwest::Client, url: &str, only_pages: bool) -> Result<
     let mut response = response;
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|e| format!("The site's page couldn't be read: {}", crate::probe::describe(&e)))? {
+        crate::net::spend(chunk.len());
         body.extend_from_slice(&chunk);
         if body.len() > PAGE_LIMIT {
             break;
@@ -365,6 +366,7 @@ async fn needs_a_newer_player(client: &reqwest::Client, url: &str) -> bool {
     };
     let mut head = Vec::new();
     while let Ok(Some(chunk)) = response.chunk().await {
+        crate::net::spend(chunk.len());
         head.extend_from_slice(&chunk);
         if head.len() >= 131_072 {
             break;
@@ -449,7 +451,7 @@ async fn pinterest(client: &reqwest::Client, url: &str) -> Result<Vec<Media>, St
     if crate::net::busy(response.status()) {
         return Err(crate::net::busy_message("Pinterest"));
     }
-    let answer: Value = response.json().await.map_err(|_| "Pinterest's answer couldn't be read".to_string())?;
+    let answer: Value = crate::net::json(response).await.ok_or("Pinterest's answer couldn't be read")?;
     let pin = answer["data"].get(0).filter(|p| p.is_object() && p["error"].is_null()).ok_or("Pinterest didn't show this pin (private or removed)")?;
     let mut files = pinterest_files(pin, &id)?;
     // The answer names small copies; the picture as it was uploaded is asked for by name.
@@ -773,7 +775,7 @@ async fn x(client: &reqwest::Client, url: &str) -> Result<Vec<Media>, String> {
         _ => format!("X couldn't be reached: {}", crate::probe::describe(&e)),
     };
     // A visitor's pass first, as X's own page gets one, then the post is asked for with it.
-    let pass: Value = client
+    let pass = client
         .post("https://api.x.com/1.1/guest/activate.json")
         .timeout(PATIENCE)
         .header(reqwest::header::USER_AGENT, BROWSER)
@@ -782,13 +784,11 @@ async fn x(client: &reqwest::Client, url: &str) -> Result<Vec<Media>, String> {
         .patiently()
         .await
         .and_then(|r| if crate::net::busy(r.status()) { r.error_for_status() } else { Ok(r) })
-        .map_err(unreachable)?
-        .json()
-        .await
-        .map_err(|_| "X didn't let this app in as a visitor (try again in a few minutes)".to_string())?;
+        .map_err(unreachable)?;
+    let pass = crate::net::json(pass).await.ok_or("X didn't let this app in as a visitor (try again in a few minutes)")?;
     let pass = pass["guest_token"].as_str().ok_or("X didn't let this app in as a visitor (try again in a few minutes)")?;
     let wanted = format!(r#"{{"tweetId":"{id}","withCommunity":false,"includePromotedContent":false,"withVoice":false}}"#);
-    let answer: Value = client
+    let answer = client
         .get("https://api.x.com/graphql/2ICDjqPd81tulZcYrtpTuQ/TweetResultByRestId")
         .query(&[("variables", wanted.as_str()), ("features", X_FEATURES)])
         .timeout(PATIENCE)
@@ -798,10 +798,8 @@ async fn x(client: &reqwest::Client, url: &str) -> Result<Vec<Media>, String> {
         .patiently()
         .await
         .and_then(|r| if crate::net::busy(r.status()) { r.error_for_status() } else { Ok(r) })
-        .map_err(unreachable)?
-        .json()
-        .await
-        .map_err(|_| "X's answer couldn't be read".to_string())?;
+        .map_err(unreachable)?;
+    let answer = crate::net::json(answer).await.ok_or("X's answer couldn't be read")?;
     x_files(&answer, &id)
 }
 

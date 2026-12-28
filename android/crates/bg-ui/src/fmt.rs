@@ -111,3 +111,21 @@ mod tests {
         assert_eq!(duration(5400.0), "1 h 30 min");
     }
 }
+
+/// A share as a whole percent, never "100%" before it is all there (99.6% still says 99%).
+pub fn percent(fraction: impl Into<f64>) -> String {
+    let fraction: f64 = fraction.into();
+    let p = if fraction >= 1.0 { 100.0 } else { (fraction.max(0.0) * 100.0).floor().min(99.0) };
+    format!("{p:.0}%")
+}
+
+#[cfg(test)]
+mod percent_tests {
+    #[test]
+    fn never_full_before_done() {
+        assert_eq!(super::percent(0.996), "99%");
+        assert_eq!(super::percent(1.0), "100%");
+        assert_eq!(super::percent(0.0), "0%");
+        assert_eq!(super::percent(0.4299), "42%");
+    }
+}

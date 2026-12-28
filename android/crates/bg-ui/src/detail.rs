@@ -159,7 +159,7 @@ pub fn frame(
                 &p,
                 pos2(l - 2.0, y + 32.0),
                 Align2::LEFT_CENTER,
-                &format!("{:.0}%", fraction * 100.0),
+                &crate::fmt::percent(fraction),
                 56.0,
                 Weight::Light,
                 pal.ink,
@@ -183,7 +183,7 @@ pub fn frame(
                 // Speed only where there is room for it beside the time left.
                 let eta = it
                     .eta
-                    .filter(|_| !it.waiting)
+                    .filter(|_| !it.waiting && !it.unanswered)
                     .map(|e| format!(" · {}", fmt::left(e)))
                     .unwrap_or_default();
                 let with_speed = format!("{line} · {}{eta}", fmt::speed(it.speed));
@@ -337,7 +337,8 @@ pub fn frame(
             }
 
             // No file yet (not started, or failed at once): where it will go.
-            let folder = fmt::folder(if it.folder.trim().is_empty() { backend.folder() } else { it.folder.clone() }.as_str());
+            // Where the file is now: a picked folder it was moved to, else where it was saved.
+            let folder = host.moved_to(it.id).unwrap_or_else(|| fmt::folder(if it.folder.trim().is_empty() { backend.folder() } else { it.folder.clone() }.as_str()));
             for (label, value) in [("Save to", folder.as_str()), ("Link", it.url.as_str())] {
                 p.line_segment([pos2(l, y), pos2(r, y)], egui::Stroke::new(1.0, pal.line));
                 draw::text(

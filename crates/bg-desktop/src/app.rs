@@ -85,6 +85,8 @@ pub struct Settings {
     pub video_av1: bool,
     /// Finished torrents are shared with others until as much was sent as downloaded.
     pub seed: bool,
+    /// Whether other people's torrent programs may connect to this one: it opens a port at the router.
+    pub reachable: bool,
     /// Only a video's sound, as an M4A file.
     pub audio_only: bool,
     /// With `audio_only`: the kind of file the sound is saved as.
@@ -101,6 +103,12 @@ pub struct Settings {
     pub data_caps: std::collections::BTreeMap<String, u32>,
     /// The most a network may carry a second, in MB, by id; none = no limit but the total one.
     pub net_limits: std::collections::BTreeMap<String, u64>,
+    /// Whether a copied link may be put in the box of New download.
+    pub read_clipboard: bool,
+    /// Whether the browser extension may send links.
+    pub from_browser: bool,
+    /// The page that explains the permissions was seen.
+    pub permissions_seen: bool,
 }
 
 /// The icons a network can wear: (what is saved, what it is called, the drawing).
@@ -123,7 +131,7 @@ pub const SHOW_IN_FOLDER: &str = if cfg!(target_os = "macos") { "Show in Finder"
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "system".into(), detailed: false, fps: 60, performance: false, slow_mode: false, slow_limit_mb: 2, max_active: 2, skipped_networks: Vec::new(), ask_networks: false, tell_networks: true, known_networks: Vec::new(), speed_limit_mb: None, download_dir: None, network_names: Default::default(), video_height: None, video_av1: false, network_icons: Default::default(), subtitles: true, data_caps: Default::default(), net_limits: Default::default(), seed: false, audio_only: false, audio_mp3: false, sound: SoundFormat::M4a }
+        Self { theme: "system".into(), detailed: false, fps: 60, performance: false, slow_mode: false, slow_limit_mb: 2, max_active: 2, skipped_networks: Vec::new(), ask_networks: false, tell_networks: true, known_networks: Vec::new(), speed_limit_mb: None, download_dir: None, network_names: Default::default(), video_height: None, video_av1: false, network_icons: Default::default(), subtitles: true, data_caps: Default::default(), net_limits: Default::default(), seed: false, reachable: false, audio_only: false, audio_mp3: false, sound: SoundFormat::M4a, read_clipboard: false, from_browser: false, permissions_seen: false }
     }
 }
 
@@ -162,6 +170,14 @@ impl Settings {
         (good, false)
     }
 
+    /// A version that didn't ask yet read copied links and took the browser's: for whoever had it
+    /// that goes on, and the page that comes up now says so.
+    fn from_before(&mut self, bytes: &[u8]) {
+        if !String::from_utf8_lossy(bytes).contains("\"read_clipboard\"") {
+            (self.read_clipboard, self.from_browser) = (true, true);
+        }
+    }
+
     /// Keeps hand-edited or old values inside what the controls can show.
     fn tidy(&mut self) {
         if std::mem::take(&mut self.audio_mp3) && self.sound == SoundFormat::M4a {
@@ -185,6 +201,7 @@ pub enum Sheet {
     New,
     Settings,
     About,
+    Permissions,
     Confirm,
 }
 
@@ -520,6 +537,11 @@ fn downloads_dir() -> PathBuf {
     home().join("Downloads")
 }
 
+/// A folder, or while it isn't there the one it will be in.
+fn nearest(folder: &Path) -> &Path {
+    folder.ancestors().find(|up| up.is_dir()).unwrap_or(folder)
+}
+
 fn setup_fonts(ctx: &egui::Context) {
     // All text is Inter: one variable font file, set in several weights (headlines are the
     // same face, bolder). It travels inside the app (SIL Open Font License; see fonts/), so
@@ -559,15 +581,16 @@ impl App {
                 // Something in it can't be used: kept, before it is written over.
                 let _ = std::fs::write(settings_path.with_extension("json.bad"), &bytes);
             }
+            settings.from_before(&bytes);
         }
         settings.tidy();
+        let explain = !settings.permissions_seen;
         let default_dir = download_dir.clone();
         // BG_UNPLUG (dev): this network is "disconnected" 6 seconds in, and back at 14.
         let unplug = crate::dev_text("BG_UNPLUG");
         let engine = Engine::new(EngineConfig { data_dir, download_dir, networks: unplug.is_some().then(bandwidthgoblin_core::net::list_networks) })?;
         let ctx = cc.egui_ctx.clone();
         engine.set_waker(move || ctx.request_repaint());
-        engine.open_to_browser();
         let mark = cc.egui_ctx.load_texture("mark", draw::mark_image(120), egui::TextureOptions::LINEAR);
         let env_secs = |name: &str| crate::dev_text(name).and_then(|v| v.parse::<f64>().ok());
         let mut app = Self {
@@ -601,6 +624,8 @@ impl App {
                 Some("new") => Sheet::New,
                 Some("settings") => Sheet::Settings,
                 Some("about") => Sheet::About,
+                Some("permissions") => Sheet::Permissions,
+                None if explain => Sheet::Permissions,
                 _ => Sheet::None,
             },
             confirm: None,
@@ -715,6 +740,9 @@ impl App {
         self.engine.set_data_caps(s.data_caps.iter().map(|(id, gb)| (id.clone(), *gb as u64 * 1_073_741_824)).collect());
         self.engine.set_network_limits(s.net_limits.iter().map(|(id, mb)| (id.clone(), (*mb).clamp(1, 100_000) * MIB)).collect());
         self.engine.set_seeding(s.seed);
+        self.engine.set_open_to_browser(s.from_browser);
+        // (The test that clicks everywhere must not open anything at the real router.)
+        self.engine.set_reachable(s.reachable && !cfg!(test));
         self.engine.set_video_prefs(s.video());
         // The disk is asked here only about a folder just chosen; after that `refresh` looks, away
         // from the window, because a drive that is gone can take long to answer.
@@ -722,9 +750,8 @@ impl App {
             self.folder_asked = s.download_dir.clone();
             self.folder_there = s.download_dir.as_ref().is_none_or(|d| Path::new(d).is_dir());
         }
-        let dir = s.download_dir.as_ref().map(PathBuf::from).filter(|_| self.folder_there);
-        let dir = dir.unwrap_or_else(|| self.default_dir.clone());
-        self.engine.set_download_dir(dir);
+        let chosen = s.download_dir.as_ref().map(PathBuf::from).filter(|_| self.folder_there);
+        self.engine.set_download_dir(chosen.unwrap_or_else(|| self.default_dir.clone()));
         self.free_checked = -10.0;
         self.apply_networks();
     }
@@ -878,7 +905,8 @@ impl App {
             let (looked, looking, ctx) = (self.looked.clone(), self.looking.clone(), ctx.clone());
             std::thread::spawn(move || {
                 let there = chosen.is_none_or(|dir| Path::new(&dir).is_dir());
-                let found = (crate::fmt::free_space(&into), there);
+                // (The BandwidthGoblin folder is only made when the first file goes there.)
+                let found = (crate::fmt::free_space(nearest(&into)), there);
                 *looked.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
                 looking.store(false, Ordering::Relaxed);
                 ctx.request_repaint();
@@ -956,7 +984,7 @@ impl App {
 
     pub fn network_name(&self, n: &NetworkView) -> String {
         // The user's own name for it, as typed so far while Settings is open.
-        let names = if self.sheet == Sheet::Settings || (self.sheet == Sheet::About && self.about_from_settings) { &self.draft.network_names } else { &self.settings.network_names };
+        let names = if self.sheet == Sheet::Settings || (matches!(self.sheet, Sheet::About | Sheet::Permissions) && self.about_from_settings) { &self.draft.network_names } else { &self.settings.network_names };
         if let Some(name) = names.get(&n.network.id).map(|name| name.trim()).filter(|name| !name.is_empty()) {
             return name.to_string();
         }
@@ -969,7 +997,7 @@ impl App {
 
     /// The key of the icon a network wears: the one chosen for it, or one that suits its kind.
     fn network_icon_key(&self, n: &NetworkView) -> &'static str {
-        let icons = if self.sheet == Sheet::Settings || (self.sheet == Sheet::About && self.about_from_settings) { &self.draft.network_icons } else { &self.settings.network_icons };
+        let icons = if self.sheet == Sheet::Settings || (matches!(self.sheet, Sheet::About | Sheet::Permissions) && self.about_from_settings) { &self.draft.network_icons } else { &self.settings.network_icons };
         if let Some((key, ..)) = icons.get(&n.network.id).and_then(|chosen| NET_ICONS.iter().find(|(k, ..)| k == chosen)) {
             return key;
         }
@@ -1265,7 +1293,7 @@ impl App {
                     // Leaving About any way at all (Done, Escape, a click outside) goes back to
                     // the settings it was opened from.
                     let sheet = match self.sheet {
-                        Sheet::About if sheet == Sheet::None && self.about_from_settings => Sheet::Settings,
+                        Sheet::About | Sheet::Permissions if sheet == Sheet::None && self.about_from_settings => Sheet::Settings,
                         // That question is asked on About, and a no goes back to it.
                         Sheet::Confirm if sheet == Sheet::None && matches!(self.confirm, Some(Confirm::EraseAll)) => Sheet::About,
                         _ => sheet,
@@ -1276,10 +1304,13 @@ impl App {
                         self.animate_for(0.2);
                     }
                     // Coming back from About keeps what was being edited.
-                    if sheet == Sheet::Settings && self.sheet != Sheet::About {
+                    if sheet == Sheet::Settings && !matches!(self.sheet, Sheet::About | Sheet::Permissions) {
                         self.draft = self.settings.clone();
                     }
-                    if sheet == Sheet::About && self.sheet != Sheet::Confirm {
+                    if self.sheet == Sheet::Permissions {
+                        self.permit(|s| s.permissions_seen = true);
+                    }
+                    if matches!(sheet, Sheet::About | Sheet::Permissions) && self.sheet != Sheet::Confirm {
                         self.about_from_settings = self.sheet == Sheet::Settings;
                     }
                     if sheet != Sheet::New {
@@ -1412,7 +1443,7 @@ impl App {
     /// opens, or when the window comes back to the front with the box still empty. The clipboard is
     /// looked at then and at no other time, and anything in it but a link is dropped.
     fn copied_link(&mut self, ctx: &egui::Context) {
-        let ready = self.sheet == Sheet::New && ctx.input(|i| i.focused);
+        let ready = self.settings.read_clipboard && self.sheet == Sheet::New && ctx.input(|i| i.focused);
         let was = std::mem::replace(&mut self.box_ready, ready);
         let came = ready && !was;
         if came && self.new_url.is_empty() {
@@ -1589,10 +1620,11 @@ impl App {
         }
         let size = match self.sheet {
             Sheet::New => vec2(480.0, 264.0 + if self.new_preview.is_some() { PREVIEW_H } else { 0.0 } + if self.new_is_video() { 36.0 } else { 0.0 }),
-            // Room for eight networks beside the settings, and more when there are more.
-            Sheet::Settings => vec2(660.0, 668.0 + 48.0 * self.networks.len().saturating_sub(8) as f32),
+            // Room for seven networks beside the settings, and more when there are more.
+            Sheet::Settings => vec2(660.0, 706.0 + 48.0 * self.networks.len().saturating_sub(7) as f32),
             Sheet::Confirm => vec2(400.0, 168.0),
             Sheet::About => vec2(460.0, 512.0),
+            Sheet::Permissions => vec2(500.0, 478.0),
             _ => vec2(460.0, 400.0),
         };
         // Never wider than the window: what is on the sheet makes room (see `sheet_settings`).
@@ -1647,6 +1679,7 @@ impl App {
             Sheet::New => self.sheet_new(ui, &p, pal, inner),
             Sheet::Settings => self.sheet_settings(ui, &p, pal, inner),
             Sheet::Confirm => self.sheet_confirm(ui, &p, pal, inner),
+            Sheet::Permissions => self.sheet_permissions(ui, &p, pal, inner),
             _ => self.sheet_about(ui, &p, pal, inner),
         }
     }
@@ -1655,7 +1688,7 @@ impl App {
     /// goes on meanwhile.
     fn pick_folder(&mut self, for_draft: bool) {
         if self.folder_pick.is_none() && !cfg!(test) {
-            self.folder_pick = Some((Box::pin(rfd::AsyncFileDialog::new().set_directory(self.engine.download_dir()).pick_folder()), for_draft));
+            self.folder_pick = Some((Box::pin(rfd::AsyncFileDialog::new().set_directory(nearest(&self.engine.download_dir())).pick_folder()), for_draft));
         }
     }
 
@@ -1866,20 +1899,23 @@ impl App {
             let on = !self.draft.skipped_networks.contains(&n.network.id);
             pages.push((self.network_name(n), if !n.connected { self.gone() } else if !on { "Off" } else if self.draft.ask_networks && !self.draft.known_networks.contains(&n.network.id) { "New: use it?" } else if n.over_limit { "At its limit" } else { "In use" }.into(), Some(if n.connected { crate::app::net_color(i) } else { pal.faint })));
         }
+        pages.push(("Permissions".into(), String::new(), None));
         pages.push(("About and credits".into(), String::new(), None));
         let nav_icons: Vec<Icon> = self.networks.iter().map(|n| self.network_icon(n)).collect();
         let last = pages.len() - 1;
-        // The last entry opens About; it is never a page. A network that went away falls back to General.
-        if self.settings_page >= last {
+        // The last two open a sheet of their own; they are never a page. A network that went away
+        // falls back to General.
+        let more = last - 1;
+        if self.settings_page >= more {
             self.settings_page = 0;
         }
         for (i, (name, note, dot)) in pages.iter().enumerate() {
-            if i == 0 || i == 1 || i == last {
+            if i == 0 || i == 1 || i == more {
                 // A new group stands a little clear of the entry above it.
                 if i != 0 {
                     ny += 8.0;
                 }
-                let head = if i == 0 { "General" } else if i == last { "More" } else { "Networks" };
+                let head = if i == 0 { "General" } else if i == more { "More" } else { "Networks" };
                 draw::text(&named, pos2(r.left(), ny + 8.0), Align2::LEFT_CENTER, head, 11.0, Weight::Medium, pal.muted);
                 if fold > 0.0 && i != 0 {
                     p.line_segment([pos2(r.left(), ny + 8.0), pos2(r.left() + 28.0, ny + 8.0)], Stroke::new(1.0, pal.line.gamma_multiply(fold)));
@@ -1908,7 +1944,7 @@ impl App {
                     if fold > 0.05 && i == last {
                         p.image(self.mark.id(), Rect::from_center_size(c, vec2(16.2, 18.0) * fold), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), pal.muted.gamma_multiply(fold));
                     } else if fold > 0.05 {
-                        draw::icon(p, c, 16.0 * fold, pal.muted.gamma_multiply(fold), 1.4, Icon::Sliders);
+                        draw::icon(p, c, 16.0 * fold, pal.muted.gamma_multiply(fold), 1.4, if i == more { Icon::Check } else { Icon::Sliders });
                     }
                 }
             }
@@ -1922,6 +1958,8 @@ impl App {
                         self.logo_clicked(&response, true);
                     }
                     self.actions.push(Action::Open(Sheet::About));
+                } else if i == more {
+                    self.actions.push(Action::Open(Sheet::Permissions));
                 } else {
                     self.settings_page = i;
                 }
@@ -1960,7 +1998,7 @@ impl App {
         };
 
         if self.settings_page == 0 {
-            let folder = self.draft.download_dir.clone().map_or_else(|| format!("{}  (system default)", crate::fmt::tilde(&self.default_dir)), |d| crate::fmt::tilde(Path::new(&d)));
+            let folder = format!("{}, sorted", crate::fmt::tilde(&self.save_dir(&self.draft)));
             let cy = row(p, "Default download folder", &folder);
             let change = Rect::from_min_size(pos2(r.right() - 72.0, cy - 13.0), vec2(72.0, 26.0));
             if pill_button(ui, p, change, "Change", 11.5, None, Some(pal.line), pal.ink, "set-folder", true).clicked() {
@@ -2056,6 +2094,12 @@ impl App {
             if hit(ui, sw.expand(6.0), "set-seed-hit", true).says_on("Share finished torrents", s.seed).clicked() {
                 s.seed = !s.seed;
             }
+            let cy = row_for(p, "Let others connect to you", "More people for torrents. Opens a port on your router.", 44.0);
+            let sw = Rect::from_center_size(pos2(r.right() - 14.0, cy), vec2(28.0, 16.0));
+            switch(ui, p, pal, sw, s.reachable, "set-reach");
+            if hit(ui, sw.expand(6.0), "set-reach-hit", true).says_on("Let others connect to you", s.reachable).clicked() {
+                s.reachable = !s.reachable;
+            }
 
             // Asking takes a moment, and it can change outside the app.
             if self.now - self.opener.1 > 3.0 {
@@ -2106,7 +2150,7 @@ impl App {
             let reset = Rect::from_center_size(pos2(x0 + 64.0, r.bottom() - 16.0), vec2(128.0, 26.0));
             if pill_button(ui, p, reset, "Reset to defaults", 11.5, None, Some(pal.line), pal.ink, "set-reset", true).clicked() {
                 // Only what this page shows: the layout and the networks' switches stay.
-                self.draft = Settings { detailed: self.draft.detailed, skipped_networks: self.draft.skipped_networks.clone(), known_networks: self.draft.known_networks.clone(), network_names: self.draft.network_names.clone(), network_icons: self.draft.network_icons.clone(), data_caps: self.draft.data_caps.clone(), net_limits: self.draft.net_limits.clone(), ..Settings::default() };
+                self.draft = Settings { detailed: self.draft.detailed, skipped_networks: self.draft.skipped_networks.clone(), known_networks: self.draft.known_networks.clone(), network_names: self.draft.network_names.clone(), network_icons: self.draft.network_icons.clone(), data_caps: self.draft.data_caps.clone(), net_limits: self.draft.net_limits.clone(), read_clipboard: self.draft.read_clipboard, from_browser: self.draft.from_browser, permissions_seen: true, ..Settings::default() };
             }
         } else if let Some(n) = self.networks.get(self.settings_page - 1).cloned() {
             draw::text(p, pos2(x0, y.get() + 14.0), Align2::LEFT_CENTER, &self.network_name(&n), 17.0, Weight::Display, pal.ink);
@@ -2277,6 +2321,73 @@ impl App {
             if opens {
                 self.actions.push(Action::Open(Sheet::None));
             }
+        }
+    }
+
+    /// The app's own folder in the one these settings name.
+    fn save_dir(&self, s: &Settings) -> PathBuf {
+        let root = bandwidthgoblin_core::folders::ROOT;
+        let dir = s.download_dir.as_ref().map_or_else(|| self.default_dir.clone(), PathBuf::from);
+        if dir.file_name().is_some_and(|n| n == root) { dir } else { dir.join(root) }
+    }
+
+    /// Changes a permission at once, also in what Settings is about to save.
+    fn permit(&mut self, change: impl Fn(&mut Settings)) {
+        change(&mut self.settings);
+        change(&mut self.draft);
+    }
+
+    /// What the app may do on this computer and why, each with its switch. It comes up at the first
+    /// start, and any time from Settings.
+    fn sheet_permissions(&mut self, ui: &mut egui::Ui, p: &Painter, pal: &Pal, r: Rect) {
+        const ROW: f32 = 62.0;
+        let first = !self.settings.permissions_seen;
+        draw::text(p, pos2(r.left(), r.top() + 10.0), Align2::LEFT_CENTER, if first { "Before you begin" } else { "Permissions" }, 16.0, Weight::Display, pal.ink);
+        draw::text(p, pos2(r.left(), r.top() + 33.0), Align2::LEFT_CENTER, if first { "Allow what you like. Change it any time in Settings." } else { "What you switch on or off here applies at once." }, 12.0, Weight::Medium, pal.muted);
+        let words = |i: usize, label: &str, why: &str, taken: f32| -> f32 {
+            let top = r.top() + 50.0 + ROW * i as f32;
+            draw::text(p, pos2(r.left(), top + 17.0), Align2::LEFT_CENTER, label, 13.0, Weight::Medium, pal.ink);
+            draw::paragraph(p, pos2(r.left(), top + 27.0), r.width() - taken, why, 11.0, pal.muted);
+            p.line_segment([pos2(r.left(), top + ROW), pos2(r.right(), top + ROW)], Stroke::new(1.0, pal.line));
+            top + ROW / 2.0
+        };
+        let dir = self.save_dir(&self.settings);
+        let cy = words(0, "Save files", "", 96.0);
+        // (The folder on a line of its own, cut short where it is long.)
+        draw::text_ex(p, pos2(r.left(), cy + 4.0), Align2::LEFT_CENTER, &crate::fmt::tilde(&dir), 11.0, Weight::Medium, pal.muted, 0.0, r.width() - 96.0);
+        draw::text(p, pos2(r.left(), cy + 20.0), Align2::LEFT_CENTER, if cfg!(target_os = "macos") { "Your downloads go here, sorted. macOS may ask you first." } else { "Your downloads go here, sorted." }, 11.0, Weight::Medium, pal.muted);
+        let change = Rect::from_min_size(pos2(r.right() - 72.0, cy - 13.0), vec2(72.0, 26.0));
+        if pill_button(ui, p, change, "Change", 11.5, None, Some(pal.line), pal.ink, "allow-folder", true).clicked() {
+            self.pick_folder(false);
+        }
+        type Turn = fn(&mut Settings, bool);
+        let rows: [(&str, &str, bool, Turn); 4] = [
+            ("Read copied links", "When you open New download, a link you have copied is filled in. Nothing else you copy is kept.", self.settings.read_clipboard, |s, on| s.read_clipboard = on),
+            ("Take links from your browser", "For the BandwidthGoblin browser extension, on this computer only. Without it, paste links yourself.", self.settings.from_browser, |s, on| s.from_browser = on),
+            ("Use new connections by itself", "Faster when you plug in a phone or a cable, but a phone's data can cost money. Off: you are asked first.", !self.settings.ask_networks, |s, on| s.ask_networks = !on),
+            ("Let others connect to you", "Finds more people for torrents. It opens a port on your router while one runs. Your firewall may ask.", self.settings.reachable, |s, on| s.reachable = on),
+        ];
+        for (i, (label, why, on, turn)) in rows.into_iter().enumerate() {
+            let cy = words(i + 1, label, why, 60.0);
+            let sw = Rect::from_center_size(pos2(r.right() - 14.0, cy), vec2(28.0, 16.0));
+            switch(ui, p, pal, sw, on, ("allow", i));
+            if hit(ui, sw.expand(6.0), ("allow-hit", i), true).says_on(format!("{label}. {why}"), on).clicked() {
+                self.permit(|s| turn(s, !on));
+            }
+        }
+        let foot = r.bottom() - 16.0;
+        if cfg!(target_os = "macos") && !first {
+            // Files are the one thing macOS itself gives and takes back.
+            if link(ui, p, pos2(r.left(), foot), Align2::LEFT_CENTER, "Open macOS privacy settings", 11.5, pal.muted, pal.ink, "allow-system", true).clicked() && !cfg!(test) {
+                let _ = std::process::Command::new("open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders").spawn();
+            }
+        } else {
+            draw::text(p, pos2(r.left(), foot), Align2::LEFT_CENTER, "No account, no ads, no tracking.", 11.5, Weight::Medium, pal.muted);
+        }
+        let any = self.settings.read_clipboard || self.settings.from_browser || self.settings.reachable;
+        let done = Rect::from_min_size(pos2(r.right() - 96.0, r.bottom() - 32.0), vec2(96.0, 32.0));
+        if pill_button(ui, p, done, if !first { "Done" } else if any { "Continue" } else { "Skip" }, 13.0, Some(pal.button), None, pal.button_ink, "allow-done", true).clicked() {
+            self.actions.push(Action::Open(Sheet::None));
         }
     }
 
@@ -2495,7 +2606,7 @@ impl eframe::App for App {
             self.filter_open = false;
         }
         // While Settings is open the app wears what is picked there, saved or not.
-        let previewing = self.sheet == Sheet::Settings || (self.about_from_settings && (self.sheet == Sheet::About || (self.sheet == Sheet::Confirm && matches!(self.confirm, Some(Confirm::EraseAll)))));
+        let previewing = self.sheet == Sheet::Settings || (self.about_from_settings && (matches!(self.sheet, Sheet::About | Sheet::Permissions) || (self.sheet == Sheet::Confirm && matches!(self.confirm, Some(Confirm::EraseAll)))));
         let dark = match if previewing { &self.draft.theme } else { &self.settings.theme }.as_str() {
             "light" => false,
             "dark" => true,
@@ -3164,6 +3275,23 @@ mod tests {
         assert!(!whole && s.theme == "dark" && s.max_active == 2 && s.data_caps["en0"] == 5);
         assert!(Settings::read(br#"{"theme":"dark"}"#).1);
         assert!(!Settings::read(b"{\"theme\":").1);
+    }
+
+    #[test]
+    fn a_permission_that_was_refused_stays_so() {
+        let start = |bytes: &[u8]| {
+            let (mut s, _) = Settings::read(bytes);
+            s.from_before(bytes);
+            (s.read_clipboard, s.from_browser, s.permissions_seen)
+        };
+        // Someone who used the app before goes on as before, and is shown the page once.
+        assert_eq!(start(br#"{"theme":"dark"}"#), (true, true, false));
+        // A no counts at the next start, also when the page was never closed.
+        let no = Settings { from_browser: true, ..Settings::default() };
+        assert_eq!(start(&serde_json::to_vec(&no).unwrap()), (false, true, false));
+        // Nobody is taken to have said yes.
+        let new = Settings::default();
+        assert!(!new.read_clipboard && !new.from_browser && !new.reachable && !new.permissions_seen);
     }
 
     #[test]

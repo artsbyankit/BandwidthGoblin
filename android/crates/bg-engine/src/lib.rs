@@ -41,6 +41,8 @@ pub struct CoreBackend {
     /// The data caps by interface last sent.
     sent_caps: Option<HashMap<String, u64>>,
     checked: f64,
+    /// The downloads folder last passed to set_sorted_dir (None: an exact folder is in use).
+    sent_sorted: Option<PathBuf>,
 }
 
 impl CoreBackend {
@@ -51,6 +53,9 @@ impl CoreBackend {
             download_dir: download_dir.clone(),
             networks: None,
         })?;
+        // One data count per network, across Android's renames of its interfaces (rmnet1 one day,
+        // rmnet2 the next; v4- the same network): what was used this month keeps counting.
+        engine.set_same_network(|id| bg_ui::prefs::stable_net_key(id));
         Ok(Self {
             engine: Arc::new(engine),
             off: Vec::new(),
@@ -58,6 +63,7 @@ impl CoreBackend {
             no_mobile: false,
             wake: None,
             default_dir: download_dir,
+            sent_sorted: None,
             speed_limits: Default::default(),
             sent_limits: None,
             prefs: Prefs::default(),
@@ -149,7 +155,9 @@ impl Backend for CoreBackend {
                     .map(|p| p.display().to_string())
                     .unwrap_or_default(),
                 waiting: d.waiting,
-                networks: d.networks.clone(),
+                unanswered: d.unanswered,
+                // The engine keeps interfaces; the screens name networks by their stable ids.
+                networks: d.networks.as_ref().map(|ifs| self.chips_of(ifs)),
                 url: d.url,
             })
             .collect();
@@ -183,13 +191,15 @@ impl Backend for CoreBackend {
             .filter_map(|p| {
                 let mine: Vec<_> = views.iter().filter(|n| p.interfaces.contains(&n.network.id)).collect();
                 let first = mine.iter().find(|n| n.network.address.is_ipv4()).or(mine.first())?;
+                let _ = first;
                 Some(NetInfo {
-                    id: first.network.id.clone(),
+                    id: stable_id(p, platform),
                     name: p.label.clone(),
                     kind: p.kind,
                     speed: mine.iter().map(|n| n.speed).sum(),
                     selected: mine.iter().any(|n| n.selected),
-                    used: mine.iter().map(|n| n.used_bytes).sum(),
+                    // Each interface reports the whole network's count (set_same_network).
+                    used: mine.iter().map(|n| n.used_bytes).max().unwrap_or(0),
                     over_limit: mine.iter().any(|n| n.over_limit),
                     icon: None,
                 })
@@ -270,10 +280,16 @@ impl Backend for CoreBackend {
         if !self.no_mobile {
             return Vec::new();
         }
-        self.engine.networks().into_iter().filter(|n| self.mobile(n)).map(|n| n.network.id).collect()
+        let ifs: Vec<String> = self.engine.networks().into_iter().filter(|n| self.mobile(n)).map(|n| n.network.id).collect();
+        self.chips_of(&ifs)
     }
 
     fn set_platform_networks(&mut self, nets: Option<Vec<PlatformNet>>) {
+        // A failed read of the phone's networks keeps the last good list: without it the
+        // settings keyed by network ("mobile", "wifi") would match nothing for that moment.
+        if nets.is_none() && self.platform.is_some() {
+            return;
+        }
         if nets != self.platform {
             self.platform = nets;
             self.send_off();
@@ -315,9 +331,17 @@ impl Backend for CoreBackend {
         // An empty folder setting is the default one (Reset to defaults puts it back).
         // A folder picked with the phone's picker is a content:// tree, not a path: the engine
         // downloads into the default folder and the phone moves the file there when done.
-        let dir = if p.folder.is_empty() || p.folder.contains("://") || p.folder == bg_ui::model::PICK_FOLDER { self.default_dir.clone() } else { PathBuf::from(&p.folder) };
-        if dir != self.engine.download_dir() {
-            self.engine.set_download_dir(dir);
+        // The default (also the plain "Downloads" choice, and while a picked folder fills up)
+        // sorts new files into Download/BandwidthGoblin/<site or kind>; a folder the user chose
+        // by path is used exactly as it is.
+        let default = p.folder.is_empty() || p.folder.contains("://") || p.folder == bg_ui::model::PICK_FOLDER || PathBuf::from(&p.folder) == self.default_dir;
+        let sorted = if default { Some(self.default_dir.parent().map(PathBuf::from).unwrap_or_else(|| self.default_dir.clone())) } else { None };
+        if sorted != self.sent_sorted || (sorted.is_none() && PathBuf::from(&p.folder) != self.engine.download_dir()) {
+            match &sorted {
+                Some(downloads) => self.engine.set_sorted_dir(downloads.clone()),
+                None => self.engine.set_download_dir(PathBuf::from(&p.folder)),
+            }
+            self.sent_sorted = sorted;
         }
         // Networks switched off last time stay off.
         let off: Vec<String> = p.nets.off.iter().cloned().collect();
@@ -466,14 +490,8 @@ impl CoreBackend {
         let views = self.engine.networks();
         let mut out: Vec<(String, u64)> = Vec::new();
         for (id, bytes) in by {
-            let chip = platform
-                .iter()
-                .find(|p| p.interfaces.contains(&id))
-                .and_then(|p| {
-                    let mine: Vec<_> = views.iter().filter(|n| p.interfaces.contains(&n.network.id)).collect();
-                    mine.iter().find(|n| n.network.address.is_ipv4()).or(mine.first()).map(|n| n.network.id.clone())
-                })
-                .unwrap_or(id);
+            let _ = &views;
+            let chip = chip_of(platform, &id);
             match out.iter_mut().find(|(c, _)| *c == chip) {
                 Some((_, b)) => *b += bytes,
                 None => out.push((chip, bytes)),
@@ -482,12 +500,27 @@ impl CoreBackend {
         out
     }
 
+    /// The stable network ids a list of interfaces belongs to, each once.
+    fn chips_of(&self, ifs: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for i in ifs {
+            let c = match &self.platform {
+                Some(platform) => chip_of(platform, i),
+                None => i.clone(),
+            };
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        out
+    }
+
     /// The engine ids a chip stands for: all interfaces of its system network.
     fn group(&self, id: &str) -> Vec<String> {
-        self.platform
-            .as_ref()
-            .and_then(|p| p.iter().find(|p| p.interfaces.iter().any(|i| i == id)))
-            .map_or_else(|| vec![id.to_owned()], |p| p.interfaces.clone())
+        match &self.platform {
+            Some(platform) => group_of(platform, id),
+            None => vec![id.to_owned()],
+        }
     }
 
     /// Mobile data, by the system's word where there is one.
@@ -501,27 +534,52 @@ impl CoreBackend {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn network_ids_survive_interface_renames() {
+        let net = |label: &str, kind, ifs: &[&str]| PlatformNet { label: label.into(), kind, interfaces: ifs.iter().map(|s| s.to_string()).collect() };
+        let today = vec![net("Mobile data", NetKind::Mobile, &["v4-rmnet1", "rmnet1"]), net("Wi-Fi", NetKind::Wifi, &["v4-wlan0", "wlan0"])];
+        let tomorrow = vec![net("Mobile data", NetKind::Mobile, &["v4-rmnet2", "rmnet2"]), net("Wi-Fi", NetKind::Wifi, &["v4-wlan0", "wlan0"])];
+        assert_eq!(stable_id(&today[0], &today), "mobile");
+        assert_eq!(stable_id(&tomorrow[0], &tomorrow), "mobile");
+        assert_eq!(stable_id(&today[1], &today), "wifi");
+        // The same id finds today's interfaces, whatever they are called.
+        assert_eq!(group_of(&tomorrow, "mobile"), vec!["v4-rmnet2", "rmnet2"]);
+        // An interface name still finds its network (older saved choices).
+        assert_eq!(group_of(&tomorrow, "wlan0"), vec!["v4-wlan0", "wlan0"]);
+        // Two USB adapters keep apart.
+        let two = vec![net("USB", NetKind::UsbEthernet, &["usb0"]), net("USB", NetKind::UsbEthernet, &["usb1"])];
+        assert_ne!(stable_id(&two[0], &two), stable_id(&two[1], &two));
+    }
+
+    #[test]
+    fn gone_interfaces_still_count_under_their_network() {
+        let net = |label: &str, kind, ifs: &[&str]| PlatformNet { label: label.into(), kind, interfaces: ifs.iter().map(|s| s.to_string()).collect() };
+        let now = vec![net("Mobile data", NetKind::Mobile, &["v4-rmnet2", "rmnet2"]), net("Wi-Fi", NetKind::Wifi, &["wlan0"])];
+        assert_eq!(chip_of(&now, "rmnet2"), "mobile");
+        // Bytes counted on yesterday's interface still belong to mobile data.
+        assert_eq!(chip_of(&now, "v4-rmnet1"), "mobile");
+        assert_eq!(chip_of(&now, "wlan0"), "wifi");
+    }
     use super::*;
 
     #[test]
     fn a_network_with_two_interfaces_shares_its_limit() {
         let caps = HashMap::from([("v4-rmnet1".to_owned(), 100u64)]);
         let group = |_: &str| vec!["v4-rmnet1".to_owned(), "rmnet1".to_owned()];
-        // 30 + 50 used of 100: each may use 20 more.
-        let used = HashMap::from([("v4-rmnet1".to_owned(), 30u64), ("rmnet1".to_owned(), 50u64)]);
+        // Each interface reports the network's total (80 of 100): the network may use 20 more.
+        let used = HashMap::from([("v4-rmnet1".to_owned(), 80u64), ("rmnet1".to_owned(), 80u64)]);
         let out = split_caps(&caps, group, &used);
-        assert_eq!(out["v4-rmnet1"], 50);
-        assert_eq!(out["rmnet1"], 70);
-        // Together at the limit: neither may use any more.
-        let used = HashMap::from([("v4-rmnet1".to_owned(), 40u64), ("rmnet1".to_owned(), 60u64)]);
+        assert_eq!(out["v4-rmnet1"], 100);
+        assert_eq!(out["rmnet1"], 100);
+        // At the limit: no more.
+        let used = HashMap::from([("v4-rmnet1".to_owned(), 100u64), ("rmnet1".to_owned(), 100u64)]);
         let out = split_caps(&caps, group, &used);
-        assert_eq!(out["v4-rmnet1"], 40);
-        assert_eq!(out["rmnet1"], 60);
-        // Past it (counted late): still none.
-        let used = HashMap::from([("v4-rmnet1".to_owned(), 70u64), ("rmnet1".to_owned(), 60u64)]);
+        assert_eq!(out["v4-rmnet1"], 100);
+        // Past it (counted late): still none (the cap stays at what was used).
+        let used = HashMap::from([("v4-rmnet1".to_owned(), 130u64), ("rmnet1".to_owned(), 130u64)]);
         let out = split_caps(&caps, group, &used);
-        assert_eq!(out["v4-rmnet1"], 70);
-        assert_eq!(out["rmnet1"], 60);
+        assert_eq!(out["rmnet1"], 130);
     }
 
     #[test]
@@ -562,14 +620,48 @@ fn video_prefs(p: &Prefs) -> bandwidthgoblin_core::youtube::VideoPrefs {
 }
 
 /// Each interface's cap from a network's limit: its own use plus what is left for the network.
+/// A system network's id for the screens and the settings: by its kind ("mobile", "wifi", …),
+/// not by an interface name, which Android changes when mobile data reconnects (rmnet1 one day,
+/// rmnet2 the next). A second network of the same kind gets a number.
+fn stable_id(p: &PlatformNet, all: &[PlatformNet]) -> String {
+    let base = match p.kind {
+        NetKind::Mobile => "mobile".to_owned(),
+        NetKind::Wifi => "wifi".to_owned(),
+        _ => format!("net-{}", p.label.to_ascii_lowercase().replace(' ', "-")),
+    };
+    let before = all.iter().take_while(|q| !std::ptr::eq(*q, p)).filter(|q| q.kind == p.kind && (p.kind != NetKind::UsbEthernet || q.label == p.label)).count();
+    if before == 0 { base } else { format!("{base}-{}", before + 1) }
+}
+
+/// The stable id of the network an interface belongs to; one that is gone (renamed since) is
+/// placed by its kind from its name, so bytes counted on it still add up under its network.
+fn chip_of(platform: &[PlatformNet], iface: &str) -> String {
+    match platform.iter().find(|p| p.interfaces.iter().any(|i| i == iface)) {
+        Some(p) => stable_id(p, platform),
+        None => bg_ui::prefs::stable_net_key(iface),
+    }
+}
+
+/// The interfaces a network id stands for now: a stable id's network, or the one an interface
+/// belongs to (older settings and lists name interfaces).
+fn group_of(platform: &[PlatformNet], id: &str) -> Vec<String> {
+    platform
+        .iter()
+        .find(|p| stable_id(p, platform) == id || p.interfaces.iter().any(|i| i == id))
+        .map_or_else(|| vec![id.to_owned()], |p| p.interfaces.clone())
+}
+
 fn split_caps(caps: &HashMap<String, u64>, group: impl Fn(&str) -> Vec<String>, used: &HashMap<String, u64>) -> HashMap<String, u64> {
     let mut out = HashMap::new();
     for (id, limit) in caps {
         let members = group(id);
-        let together: u64 = members.iter().map(|m| used.get(m).copied().unwrap_or(0)).sum();
+        // Each member reports the whole network's count (the engine's set_same_network).
+        let together: u64 = members.iter().map(|m| used.get(m).copied().unwrap_or(0)).max().unwrap_or(0);
         let left = limit.saturating_sub(together);
         for m in members {
-            out.insert(m.clone(), used.get(&m).copied().unwrap_or(0) + left);
+            // Two settings on one network (an old key and its stable id): the stricter wins.
+            let v = used.get(&m).copied().unwrap_or(0) + left;
+            out.entry(m).and_modify(|c: &mut u64| *c = (*c).min(v)).or_insert(v);
         }
     }
     out

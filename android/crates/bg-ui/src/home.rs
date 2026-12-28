@@ -624,7 +624,8 @@ impl Home {
         );
 
         let kind = s.kind.label();
-        let state = s.status_word();
+        // (The long "Nobody is sharing… Still looking." doesn't fit the card's line.)
+        let state = if s.unanswered && s.status.active() && !s.waiting { "Nobody is sharing this right now" } else { s.status_word() };
         let more = cx
             .items
             .iter()
@@ -843,13 +844,13 @@ impl Home {
         );
 
         // "95%  38.6 of 40.5 MB · About 30 s left"
-        let pct = format!("{:.0}%", s.fraction() * 100.0);
+        let pct = crate::fmt::percent(s.fraction());
         let mut detail = match s.total {
             Some(total) => format!("  {}", fmt::of(s.done, total)),
             None => format!("  {}", fmt::size(s.done)),
         };
         // No time left while it waits for a network: nothing is moving, so any figure is wrong.
-        if let (Some(eta), false, false) = (s.eta, paused, s.waiting) {
+        if let (Some(eta), false, false, false) = (s.eta, paused, s.waiting, s.unanswered) {
             detail.push_str(&format!(" · {}", fmt::left(eta)));
         }
         let (pw, dw) = (
@@ -1154,7 +1155,9 @@ impl Home {
         .width();
         // A plain download needs no word: its bar says it.
         let word = match (&it.status, it.waiting) {
-            (St::Downloading, false) => String::new(),
+            (St::Downloading, false) if !it.unanswered => String::new(),
+            // The short form fits a card's line.
+            (St::Downloading | St::Starting, false) if it.unanswered => " · Nobody is sharing this right now".to_owned(),
             _ => format!(" · {}", it.status_word()),
         };
         draw::text(
@@ -1180,7 +1183,7 @@ impl Home {
             &p,
             pos2(r, y + 36.0),
             Align2::RIGHT_CENTER,
-            &format!("{:.0}%", fraction * 100.0),
+            &crate::fmt::percent(fraction),
             26.0,
             Weight::Light,
             pal.ink,
@@ -1227,7 +1230,7 @@ impl Home {
                 pal.muted,
             );
             let right = match (&it.status, it.eta) {
-                (St::Downloading, _) if it.waiting => String::new(),
+                (St::Downloading, _) if it.waiting || it.unanswered => String::new(),
                 (St::Downloading, Some(e)) => fmt::left(e),
                 (St::Downloading, None) => fmt::speed(it.speed),
                 (St::Failed(_), _) => "Tap to look".to_owned(),

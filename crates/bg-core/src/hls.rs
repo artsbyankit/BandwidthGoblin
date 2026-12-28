@@ -160,7 +160,7 @@ async fn ask(client: &Client, url: &str, name: &str) -> Result<(u16, Value), Str
         return Err(crate::net::busy_message(name));
     }
     let status = response.status().as_u16();
-    let body = response.bytes().await.map_err(|e| format!("{name}'s answer couldn't be read: {}", crate::probe::describe(&e)))?;
+    let body = crate::net::body(response).await.map_err(|e| format!("{name}'s answer couldn't be read: {}", crate::probe::describe(&e)))?;
     Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
 }
 
@@ -244,6 +244,7 @@ async fn text(client: &Client, url: &str) -> Result<(String, url::Url), String> 
     let landed = response.url().clone();
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|e| format!("The video's playlist couldn't be read: {}", crate::probe::describe(&e)))? {
+        crate::net::spend(chunk.len());
         body.extend_from_slice(&chunk);
         if body.len() > PLAYLIST_LIMIT {
             return Err("That playlist is too long to be one".to_string());

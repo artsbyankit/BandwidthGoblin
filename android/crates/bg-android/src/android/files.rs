@@ -168,7 +168,7 @@ pub fn publish_finished(env: &mut JNIEnv, ctx: &JObject) {
                 let item = env.call_static_method("android/content/ContentUris", "withAppendedId", "(Landroid/net/Uri;J)Landroid/net/Uri;", &[JValue::Object(&base), JValue::Long(id)]).ok()?.l().ok()?;
                 let done = env.call_method(&resolver, "update", "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I", &[JValue::Object(&item), JValue::Object(&values), JValue::Object(&JObject::null()), JValue::Object(&JObject::null())]);
                 if env.exception_check().unwrap_or(false) {
-                    let _ = env.exception_describe();
+                    if option_env!("BG_LOG").is_some() { let _ = env.exception_describe(); }
                     let _ = env.exception_clear();
                     continue;
                 }
@@ -179,7 +179,7 @@ pub fn publish_finished(env: &mut JNIEnv, ctx: &JObject) {
         env.call_method(&resolver, "update", "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I", &[JValue::Object(&uri), JValue::Object(&values), JValue::Object(&sel), JValue::Object(&args)]).ok()?.i().ok()
     })();
     if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_describe();
+        if option_env!("BG_LOG").is_some() { let _ = env.exception_describe(); }
     }
     failed(env);
     log::info!("publish_finished: {done:?} saved file(s) marked ready");
@@ -268,12 +268,33 @@ pub fn copy_torrent(env: &mut JNIEnv, ctx: &JObject, uri: &JObject) -> Option<st
         }
         let dir = opened_dir(env, ctx)?;
         std::fs::create_dir_all(&dir).ok()?;
-        let path = dir.join(name);
-        std::fs::write(&path, &bytes).ok()?;
+        let path = unique_copy(&dir, &name, &bytes);
+        if path.exists() {
+            // Reused: fresh again, so the tidy doesn't take it while the sheet is open.
+            let _ = std::fs::File::options().write(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        } else {
+            std::fs::write(&path, &bytes).ok()?;
+        }
         Some(path)
     })();
     failed(env);
     out
+}
+
+/// The place for a copy of an opened .torrent: its own name, unless a different file already has
+/// it ("x (2).torrent", "x (3).torrent"…); the same bytes again reuse their copy. (Two sites'
+/// "[site].torrent" must not overwrite each other while one waits to start.)
+pub fn unique_copy(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let stem = name.strip_suffix(".torrent").unwrap_or(name);
+    for n in 1.. {
+        let candidate = if n == 1 { dir.join(name) } else { dir.join(format!("{stem} ({n}).torrent")) };
+        match std::fs::read(&candidate) {
+            Ok(there) if there == bytes => return candidate,
+            Ok(_) => continue,
+            Err(_) => return candidate,
+        }
+    }
+    unreachable!()
 }
 
 /// Where copies of opened .torrent files are kept: the app's cache, "opened".
@@ -309,9 +330,14 @@ fn parse_uri<'a>(env: &mut JNIEnv<'a>, s: &str) -> Option<JObject<'a>> {
 
 /// Opens a file in a picked folder (by its document uri) in the app the phone picks.
 pub fn open_doc(env: &mut JNIEnv, ctx: &JObject, doc: &str, name: &str) -> Option<String> {
-    let m = mime(env, Path::new(name));
+    let guessed = mime(env, Path::new(name));
     let shown = (|| {
         let uri = parse_uri(env, doc)?;
+        // The document's own type from its folder's app: a torrent's folder is a directory (it
+        // opens in Files), a file has its real type; the name's guess only if it says nothing.
+        let resolver = env.call_method(ctx, "getContentResolver", "()Landroid/content/ContentResolver;", &[]).ok()?.l().ok()?;
+        let told = env.call_method(&resolver, "getType", "(Landroid/net/Uri;)Ljava/lang/String;", &[JValue::Object(&uri)]).ok().and_then(|v| v.l().ok()).filter(|o| !o.is_null());
+        let m = told.and_then(|t| string(env, t)).filter(|t| !t.is_empty()).unwrap_or_else(|| guessed.clone());
         let action = env.new_string("android.intent.action.VIEW").ok()?;
         let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).ok()?;
         let m = env.new_string(&m).ok()?;

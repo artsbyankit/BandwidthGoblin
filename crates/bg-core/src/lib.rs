@@ -9,7 +9,9 @@ pub mod concurrency;
 // Windows says what a device is by itself (see `win`).
 #[cfg(any(not(windows), test))]
 mod device;
+mod doors;
 pub mod engine;
+pub mod folders;
 pub mod hls;
 pub mod limit;
 pub mod audio;
@@ -17,6 +19,7 @@ pub mod bridge;
 pub mod mux;
 mod names;
 pub mod relay;
+mod router;
 pub mod net;
 pub mod plan;
 pub mod preview;

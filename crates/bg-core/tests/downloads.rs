@@ -426,6 +426,82 @@ fn a_server_too_busy_for_the_first_request_is_asked_again_later() {
     assert!((1..=6).contains(&refusals), "{refusals} requests were refused");
 }
 
+/// Without a folder of the user's own, files are sorted into BandwidthGoblin; with one, they go just
+/// there. What is on the list already stays where it is.
+#[test]
+fn files_are_sorted_until_a_folder_is_chosen() {
+    let server = Server::start(12 * MIB);
+    server.behaviour.throttle.store(600_000, Ordering::Relaxed);
+    let (data, downloads) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let at = |name: &str| downloads.path().join(name);
+    let everything = || {
+        let (mut found, mut folders) = (Vec::new(), vec![downloads.path().to_path_buf()]);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
+                found.push(entry.strip_prefix(downloads.path()).unwrap().to_string_lossy().replace('\\', "/"));
+                if entry.is_dir() { folders.push(entry) }
+            }
+        }
+        found.sort();
+        found
+    };
+    let engine = engine_in(data.path(), downloads.path());
+    // One begun by a version that put everything straight into Downloads.
+    let old = engine.add(&server.url("old.bin")).unwrap();
+    wait_for(&engine, old, 20, "a start", |v| v.downloaded_bytes > MIB as u64);
+    drop(engine);
+    let engine = engine_in(data.path(), downloads.path());
+    engine.set_sorted_dir(downloads.path().into());
+    assert_eq!(engine.download_dir(), at("BandwidthGoblin"));
+    assert_eq!(everything(), ["test file.bin.bgpart"], "a folder was made before it was needed");
+    engine.resume(old);
+    // Two of the same name, as the server calls it: next to each other, in the folder for their kind.
+    let new = [engine.add(&server.url("a")).unwrap(), engine.add(&server.url("b")).unwrap()];
+    for id in new.into_iter().chain([old]) {
+        let view = wait_for(&engine, id, 90, "completion", |v| v.status == Status::Completed);
+        assert_eq!(sha_of(&view.path), server.sha());
+    }
+    assert_eq!(everything(), ["BandwidthGoblin", "BandwidthGoblin/Other", "BandwidthGoblin/Other/test file (1).bin", "BandwidthGoblin/Other/test file.bin", "test file.bin"]);
+    // Cancelled halfway, or deleted: the folders made for it go with it.
+    server.behaviour.throttle.store(100_000, Ordering::Relaxed);
+    engine.remove_all(&new, true);
+    let third = engine.add(&server.url("c")).unwrap();
+    wait_for(&engine, third, 20, "a start", |v| v.downloaded_bytes > 0);
+    engine.remove(third, false);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while everything() != ["test file.bin"] {
+        assert!(Instant::now() < deadline, "left behind: {:?}", everything());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A folder of the user's own is sorted as well.
+    server.behaviour.throttle.store(0, Ordering::Relaxed);
+    std::fs::create_dir(at("mine")).unwrap();
+    engine.set_download_dir(at("mine"));
+    let id = engine.add(&server.url("d")).unwrap();
+    let view = wait_for(&engine, id, 60, "completion", |v| v.status == Status::Completed);
+    assert_eq!(view.path, at("mine/BandwidthGoblin/Other/test file.bin"));
+    // Choosing the app's own folder doesn't put another one inside it.
+    engine.set_download_dir(at("mine/BandwidthGoblin"));
+    assert_eq!(engine.download_dir(), at("mine/BandwidthGoblin"));
+    let id = engine.add(&server.url("e")).unwrap();
+    wait_for(&engine, id, 60, "completion", |v| v.status == Status::Completed);
+    assert_eq!(everything(), ["mine", "mine/BandwidthGoblin", "mine/BandwidthGoblin/Other", "mine/BandwidthGoblin/Other/test file (1).bin", "mine/BandwidthGoblin/Other/test file.bin", "test file.bin"]);
+}
+
+/// What a file's server sent, and one twentieth more for the wrapping, is what counts as used.
+#[test]
+fn the_data_used_is_what_the_server_sent() {
+    let server = Server::start(24 * MIB);
+    server.behaviour.throttle.store(2 * MIB as u64, Ordering::Relaxed);
+    let f = fixture();
+    let id = f.engine.add(&server.url("a.bin")).unwrap();
+    wait_for(&f.engine, id, 60, "completion", |v| v.status == Status::Completed);
+    let used: u64 = f.engine.networks().iter().map(|n| n.used_bytes).sum();
+    let sent = server.behaviour.body_bytes.load(Ordering::Relaxed);
+    let ratio = used as f64 / (sent as f64 * 1.05);
+    assert!((0.98..=1.001).contains(&ratio), "{used} used, {sent} sent: {ratio}");
+}
+
 #[test]
 fn a_network_at_its_data_limit_is_left_alone_and_the_count_outlives_the_app() {
     let server = Server::start(12 * MIB);

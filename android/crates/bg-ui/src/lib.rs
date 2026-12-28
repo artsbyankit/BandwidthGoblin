@@ -15,6 +15,7 @@ pub mod home;
 pub mod link;
 pub mod model;
 pub mod pages;
+pub mod perms;
 pub mod pet;
 pub mod prefs;
 pub mod sheet;
@@ -135,6 +136,8 @@ pub enum Page {
     Detail(Id),
     Networks,
     Settings,
+    /// "Before you begin" at the start, "Permissions" from Settings.
+    Permissions,
 }
 
 /// Light, dark, or whatever the phone says.
@@ -163,6 +166,9 @@ pub struct App {
     pending: Option<prefs::Prefs>,
     pending_at: f64,
     pub settings_page: pages::SettingsPage,
+    pub perms_page: perms::PermsPage,
+    /// The start's permissions check has run this launch.
+    perms_checked: bool,
     /// 0 = light, 1 = dark, moving between them over 0.28 s.
     shade: Option<f32>,
     pub home: home::Home,
@@ -204,6 +210,8 @@ impl App {
             notice: None,
             pending_at: 0.0,
             settings_page: pages::SettingsPage::default(),
+            perms_page: perms::PermsPage::default(),
+            perms_checked: false,
             shade: None,
             home: home::Home::default(),
             sheet: None,
@@ -223,7 +231,7 @@ impl App {
 
     fn take_shared(&mut self, text: &str, backend: &mut dyn Backend, host: &mut dyn Host, now: f64) {
         use prefs::Shared;
-        if self.prefs.shared == Shared::Ask {
+        if self.prefs.shared == Shared::Ask || host.shared_must_ask() {
             self.open_sheet(backend, host, Some(text));
             return;
         }
@@ -306,8 +314,28 @@ impl App {
             backend.apply_prefs(&self.prefs);
             self.applied = Some(self.prefs.clone());
         }
+        // "Before you begin": once settings are read, at a start while something worth asking for
+        // is missing and this version of the page hasn't been answered (so also once after an
+        // update). A link shared at the same time still opens its sheet over it.
+        if self.saved.is_some() && !self.perms_checked {
+            self.perms_checked = true;
+            if self.prefs.perm_answered < perms::VERSION && perms::missing(host) {
+                self.perms_page.first = true;
+                self.page = Some(Page::Permissions);
+            }
+        }
+        // After a Skip: once more, when the first long download (over 100 MB) starts.
+        if self.prefs.perm_answered >= perms::VERSION && !self.prefs.perm_reasked && self.page.is_none() && self.sheet.is_none() {
+            let long = backend.items().iter().any(|i| i.status.active() && i.total.is_some_and(|t| t > 100 * 1024 * 1024));
+            if long && perms::missing(host) {
+                self.prefs.perm_reasked = true;
+                self.perms_page.first = true;
+                self.page = Some(Page::Permissions);
+            }
+        }
         // A link shared from another app, handled as Settings says (once settings are read and with the engine).
-        if self.saved.is_some() {
+        // (Not while a sheet is open: a second link or file waits until it closes.)
+        if self.saved.is_some() && self.sheet.is_none() {
             if let Some(text) = host.take_shared() {
                 self.take_shared(&text, backend, host, now);
             }
@@ -521,7 +549,7 @@ impl App {
                 ),
                 // A page sliding out (or under the sheet) is drawn but takes no taps: its
                 // tap areas stay put while its drawing moves.
-                Page::Networks | Page::Settings => {
+                Page::Networks | Page::Settings | Page::Permissions => {
                     let live = self.sheet.is_none() && self.page.is_some();
                     let drawn_at = full.translate(egui::vec2(full.width() * (1.0 - slide), 0.0));
                     let out = ui.scope(|ui| {
@@ -531,6 +559,17 @@ impl App {
                         }
                         if page == Page::Networks {
                             self.networks_page.frame(ui, &mut cx, backend, &mut self.prefs.nets)
+                        } else if page == Page::Permissions {
+                            match self.perms_page.frame(ui, &mut cx, host, &mut self.prefs) {
+                                pages::Leave::Back => {
+                                    // From Settings, back to Settings; from the start, to the list.
+                                    if !self.perms_page.first {
+                                        open_next = Some(Page::Settings);
+                                    }
+                                    true
+                                }
+                                _ => false,
+                            }
                         } else {
                             match self.settings_page.frame(ui, &mut cx, backend, host, &mut self.prefs) {
                                 pages::Leave::Stay => false,
@@ -567,6 +606,9 @@ impl App {
             }
         }
         if let Some(p) = open_next {
+            if p == Page::Permissions {
+                self.perms_page.first = false;
+            }
             self.page = Some(p);
             self.leaving = Some(p);
         }
@@ -607,13 +649,21 @@ impl App {
             } else {
                 let k = if cx.motion { (age / 0.2).min(1.0).min((3.3 - age) / 0.3) } else { 1.0 };
                 let p = ui.painter();
-                let w = draw::measure(p, text, 14.0, Weight::Medium, 0.0).x + 40.0;
+                // A long message wraps inside the pill (it grows taller) instead of running off.
+                let max_w = area.width() - 32.0;
+                let w = (draw::measure(p, text, 14.0, Weight::Medium, 0.0).x + 40.0).min(max_w);
+                let mut job = egui::text::LayoutJob::simple(text.clone(), crate::font(14.0, Weight::Medium), pal.bg.gamma_multiply(k), w - 40.0);
+                job.halign = egui::Align::Center;
+                job.wrap.max_rows = 3;
+                job.wrap.overflow_character = Some('…');
+                let g = p.layout_job(job);
+                let h = (g.rect.height() + 24.0).max(44.0);
                 let pill = egui::Rect::from_center_size(
                     egui::pos2(area.center().x, area.bottom() - 100.0 + 8.0 * (1.0 - k)),
-                    egui::vec2(w.min(area.width() - 32.0), 44.0),
+                    egui::vec2(w, h),
                 );
                 p.rect_filled(pill, 22.0, pal.ink.gamma_multiply(k));
-                draw::text(p, pill.center(), egui::Align2::CENTER_CENTER, text, 14.0, Weight::Medium, pal.bg.gamma_multiply(k));
+                p.galley(egui::pos2(pill.center().x, pill.center().y - g.rect.height() / 2.0), g, pal.bg.gamma_multiply(k));
                 cx.busy = true;
             }
         }
@@ -636,6 +686,9 @@ impl App {
         // waits its turn.
         let active = cx.items.iter().filter(|i| i.status.active() || i.status == model::St::Queued).count();
         host.set_saver_pause(self.prefs.saver_pause);
+        // From the settings, not the list: with Wi-Fi up, some phones list mobile data only once
+        // it is asked for.
+        host.set_mobile_wanted(self.prefs.mobile_data && !self.prefs.nets.off.contains("mobile"));
         host.running(active, cx.speed, self.prefs.notifications, self.prefs.background);
         // Back with nothing open on top: leave the app, as Android apps do (downloads carry on).
         if self.page.is_none()
@@ -648,10 +701,12 @@ impl App {
         // Switches tapped on home, saved with the settings.
         // A folder picked with the phone's picker: the place to save from now on.
         if let Some(folder) = host.take_picked_folder() {
-            if let Some(sheet) = &mut self.sheet {
-                sheet.set_folder(folder.clone());
+            // Picked from the add sheet: for that download (it becomes the default once the add
+            // works, as any folder chosen there). Picked from Settings: the default at once.
+            match &mut self.sheet {
+                Some(sheet) => sheet.set_folder(folder),
+                None => self.prefs.folder = folder,
             }
-            self.prefs.folder = folder;
         }
         if std::mem::take(&mut cx.open_repo) {
             host.open_url(ui::REPO_URL);
@@ -832,6 +887,128 @@ mod tests {
             assert_eq!(host.0, vec![ui::REPO_URL.to_owned()], "double tap on the {key} logo");
             host.0.clear();
             for _ in 0..30 {
+                t += 1.0 / 30.0;
+                frame(&mut app, &mut backend, &mut host, t, vec![]);
+            }
+        }
+    }
+
+    /// Every screen at phone, folded, sideways and tablet sizes, light and dark, with awkward
+    /// names (long, Hindi, emoji, no extension): nothing may panic (text cut inside a character,
+    /// a rect turned inside out, a division by zero on a tiny screen).
+    #[test]
+    fn every_screen_every_size() {
+        let sizes = [(320.0, 568.0), (412.0, 915.0), (915.0, 412.0), (673.0, 841.0), (800.0, 1280.0), (1280.0, 800.0), (280.0, 653.0)];
+        let links = [
+            "https://example.com/%E0%A4%AB%E0%A4%BC%E0%A4%BF%E0%A4%B2%E0%A5%8D%E0%A4%AE-%F0%9F%98%80-a-very-long-name-that-goes-on-and-on-and-on-and-on-and-on-and-on.mp4",
+            "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+            "https://www.youtube.com/shorts/abcdefghijk",
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Some%20Torrent%20%F0%9F%8E%AC",
+            "https://example.com/noext",
+        ];
+        for (w, h) in sizes {
+            for dark in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app = App::new();
+                app.prefs.theme = if dark { Theme::Dark } else { Theme::Light };
+                let mut backend = demo::Demo::new();
+                let mut host = model::NoHost;
+                for l in links {
+                    let _ = backend.add(l, true);
+                }
+                let mut t = 0.0;
+                let mut run = |app: &mut App, backend: &mut demo::Demo, t: &mut f64, n: usize| {
+                    for _ in 0..n {
+                        *t += 1.0 / 30.0;
+                        let input = egui::RawInput { time: Some(*t), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(w, h))), ..Default::default() };
+                        let mut out = ctx.run_ui(input, |ui| app.frame(ui, Platform { dark, inset_top: 24.0, inset_bottom: 16.0, ..Default::default() }, backend, &mut host));
+                        out.textures_delta.clear();
+                    }
+                };
+                run(&mut app, &mut backend, &mut t, 90);
+                for it in backend.items() {
+                    app.open_page(Page::Detail(it.id));
+                    run(&mut app, &mut backend, &mut t, 20);
+                    app.page = None;
+                }
+                for page in [Page::Networks, Page::Settings] {
+                    app.open_page(page);
+                    run(&mut app, &mut backend, &mut t, 25);
+                    app.page = None;
+                }
+                for l in links {
+                    app.open_sheet(&backend, &mut model::NoHost, Some(l));
+                    run(&mut app, &mut backend, &mut t, 25);
+                    app.sheet = None;
+                }
+                run(&mut app, &mut backend, &mut t, 10);
+            }
+        }
+    }
+
+    /// A phone that hasn't allowed notifications or background use yet.
+    #[derive(Default)]
+    struct NoPermsHost;
+    impl model::Host for NoPermsHost {
+        fn read_clipboard(&mut self) -> Option<String> {
+            None
+        }
+        fn write_clipboard(&mut self, _text: &str) {}
+        fn notifications_allowed(&mut self) -> Option<bool> {
+            Some(false)
+        }
+        fn battery_unrestricted(&mut self) -> Option<bool> {
+            Some(false)
+        }
+        fn data_dir(&self) -> Option<std::path::PathBuf> {
+            // A fresh folder per test run: settings start empty, as on a new phone.
+            let dir = std::env::temp_dir().join(format!("bg-perms-test-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).ok()?;
+            Some(dir)
+        }
+    }
+
+    /// "Before you begin" shows at the start while something is missing; Skip always works and
+    /// is remembered (not shown again at the next start); it draws at every size.
+    #[test]
+    fn before_you_begin_shows_and_skip_works() {
+        for size in [egui::vec2(412.0, 915.0), egui::vec2(320.0, 568.0), egui::vec2(915.0, 412.0), egui::vec2(1280.0, 800.0)] {
+            let _ = std::fs::remove_dir_all(NoPermsHost.data_dir().unwrap());
+            let ctx = egui::Context::default();
+            let mut app = App::new();
+            let mut backend = demo::Demo::new();
+            let mut host = NoPermsHost;
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
+            let mut t = 0.0;
+            let mut frame = |app: &mut App, backend: &mut demo::Demo, host: &mut NoPermsHost, t: f64, events: Vec<egui::Event>| {
+                let input = egui::RawInput { time: Some(t), screen_rect: Some(screen), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.frame(ui, Platform { inset_top: 24.0, inset_bottom: 16.0, ..Default::default() }, backend, host));
+                out.textures_delta.clear();
+            };
+            for _ in 0..120 {
+                t += 1.0 / 30.0;
+                frame(&mut app, &mut backend, &mut host, t, vec![]);
+            }
+            assert_eq!(app.page, Some(Page::Permissions), "shown at the start ({size:?})");
+            assert!(app.perms_page.first);
+            // Skip: the button across the foot.
+            let at = pos2(size.x / 2.0, size.y - 16.0 - 38.0);
+            let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            t += 0.03;
+            frame(&mut app, &mut backend, &mut host, t, vec![egui::Event::PointerMoved(at), press(true)]);
+            t += 0.05;
+            frame(&mut app, &mut backend, &mut host, t, vec![press(false)]);
+            for _ in 0..30 {
+                t += 1.0 / 30.0;
+                frame(&mut app, &mut backend, &mut host, t, vec![]);
+            }
+            assert_eq!(app.prefs.perm_answered, perms::VERSION, "Skip remembered ({size:?})");
+            assert_ne!(app.page, Some(Page::Permissions), "Skip closes the page ({size:?})");
+            // From Settings, any time.
+            app.open_page(Page::Settings);
+            app.perms_page.first = false;
+            app.page = Some(Page::Permissions);
+            for _ in 0..20 {
                 t += 1.0 / 30.0;
                 frame(&mut app, &mut backend, &mut host, t, vec![]);
             }

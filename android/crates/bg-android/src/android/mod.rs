@@ -6,9 +6,10 @@ use winit::platform::android::activity::AndroidApp;
 pub(crate) mod files;
 mod mover;
 
-/// Saving into a folder picked with Android's folder picker (mover.rs). Off until the move into
-/// the folder has been tested on a phone; Downloads works without it.
-const FOLDER_PICKER: bool = false;
+/// Saving into a folder picked with Android's folder picker (mover.rs): "Choose a folder…" in the
+/// folder lists. The download lands in Download/BandwidthGoblin first and is moved over when
+/// finished (copy, check, then delete; see mover.rs). Turned on for 2.1.3 by the user's choice.
+const FOLDER_PICKER: bool = true;
 mod service;
 
 #[no_mangle]
@@ -148,6 +149,10 @@ impl eframe::App for Shell {
         self.last_frame = t;
         if back {
             self.host.shared_at = None;
+            service::back_in_front();
+            // Permissions read fresh: the user may have changed them in Android's settings.
+            self.host.notes_cache = None;
+            self.host.battery_cache = None;
         }
         // Animation and text-size settings: read again every few seconds (a frame drawn after
         // a change in the phone's settings picks it up without a restart).
@@ -269,8 +274,6 @@ struct AndroidHost {
     shared_at: Option<std::time::Instant>,
     /// A message for the user from the last Open, Share or Show in folder.
     notice: Option<String>,
-    /// Whether the app asked for notifications / unrestricted battery (asked once, ever).
-    asked: Asked,
     /// A link has come in from the Firefox extension (bandwidthgoblin://add?url=…).
     extension_seen: bool,
     /// Settings' Allow already put the system's notification question once this run.
@@ -279,41 +282,20 @@ struct AndroidHost {
     ketchi: Option<(std::time::Instant, bool)>,
     /// The folders picked with the phone's picker that the app can still write to (None: ask again).
     picked: std::sync::Mutex<Option<Vec<(String, String)>>>,
+    /// The last shared link came from a VIEW (web page, link): the sheet opens for it.
+    must_ask: bool,
+    /// Mobile data is switched on for downloads.
+    mobile_wanted: bool,
+    /// The last answers about notifications and battery use, and when they were read.
+    notes_cache: Option<(std::time::Instant, Option<bool>)>,
+    battery_cache: Option<(std::time::Instant, Option<bool>)>,
     /// Downloads going at the last frame (MAX before the first).
     last_active: usize,
 }
 
-/// What the app asked the user once, kept in a small file in its own storage.
-struct Asked {
-    file: Option<std::path::PathBuf>,
-    notifications: bool,
-    battery: bool,
-}
-
-impl Asked {
-    fn load(app: &AndroidApp) -> Self {
-        let file = app.internal_data_path().map(|d| d.join("asked"));
-        let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-        Asked { file, notifications: text.contains("notifications"), battery: text.contains("battery") }
-    }
-    fn save(&self) {
-        if let Some(f) = &self.file {
-            let mut out = String::new();
-            if self.notifications {
-                out.push_str("notifications\n");
-            }
-            if self.battery {
-                out.push_str("battery\n");
-            }
-            let _ = std::fs::write(f, out);
-        }
-    }
-}
-
 impl AndroidHost {
     fn new(app: AndroidApp) -> Self {
-        let asked = Asked::load(&app);
-        AndroidHost { app, folders: Default::default(), shared_at: None, notice: None, asked, extension_seen: false, asked_from_settings: false, ketchi: None, last_active: usize::MAX, picked: Default::default() }
+        AndroidHost { app, folders: Default::default(), shared_at: None, notice: None, extension_seen: false, asked_from_settings: false, ketchi: None, last_active: usize::MAX, picked: Default::default(), must_ask: false, mobile_wanted: true, notes_cache: None, battery_cache: None }
     }
 
     /// The saved file (or a torrent's folder) of a download.
@@ -321,26 +303,6 @@ impl AndroidHost {
         std::path::Path::new(&item.folder).join(&item.name)
     }
 
-    /// Asks once for notifications (Android 13+) the first time a download starts, then, once
-    /// that dialog is gone, once for unrestricted battery use.
-    fn ask_once(&mut self, notify: bool) {
-        let focused = with_env(&self.app, |env, activity| env.call_method(activity, "hasWindowFocus", "()Z", &[]).ok()?.z().ok()).unwrap_or(false);
-        if !focused {
-            return;
-        }
-        if notify && !self.asked.notifications {
-            self.asked.notifications = true;
-            self.asked.save();
-            if ask_notifications(&self.app) {
-                return;
-            }
-        }
-        if !self.asked.battery && self.battery_unrestricted() == Some(false) {
-            self.asked.battery = true;
-            self.asked.save();
-            self.ask_battery();
-        }
-    }
 }
 
 impl Host for AndroidHost {
@@ -364,16 +326,32 @@ impl Host for AndroidHost {
             return None;
         }
         self.shared_at = Some(now);
-        // A .torrent file just picked in the phone's file picker.
+        // A .torrent file just picked in the phone's file picker: copied in on a worker thread.
         let picked = service::PICKED.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(uri) = picked {
-            let link = with_env(&self.app, |env, activity| files::copy_torrent(env, activity, uri.as_obj())).and_then(|path| bg_engine::torrent_file_link(&path));
+            service::copy_torrent_later(uri);
+        }
+        // …and one that thread has finished copying.
+        // (One at a time, oldest first; two opened quickly are both kept.)
+        let opened = {
+            let mut q = service::OPENED.lock().unwrap_or_else(|e| e.into_inner());
+            (!q.is_empty()).then(|| q.remove(0))
+        };
+        if let Some(path) = opened {
+            if !service::OPENED.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+                service::NEW_INTENT.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            self.must_ask = true;
+            let link = path.and_then(|p| bg_engine::torrent_file_link(&p));
             if link.is_none() {
-                self.notice = Some("That file isn't a torrent".to_owned());
+                self.notice = Some("Couldn't open that file as a torrent".to_owned());
             }
             return link;
         }
-        let text = shared_text(&self.app)?;
+        let (text, from_view) = shared_text(&self.app)?;
+        // A link opened from a web page or another app (VIEW) always gets a look first; text
+        // shared with the Share button follows the setting.
+        self.must_ask = from_view;
         // From the Firefox extension: bandwidthgoblin://add?url=<link>. Only the link is taken,
         // and only a web or magnet link.
         if let Some(query) = text.strip_prefix("bandwidthgoblin://add?") {
@@ -391,8 +369,98 @@ impl Host for AndroidHost {
         Some(text)
     }
 
+    fn shared_must_ask(&mut self) -> bool {
+        self.must_ask
+    }
+
+    fn set_mobile_wanted(&mut self, on: bool) {
+        self.mobile_wanted = on;
+    }
+
     fn extension_linked(&mut self) -> bool {
         self.extension_seen
+    }
+
+    fn storage_allowed(&mut self) -> Option<bool> {
+        // Only Android 8 and 9 need it to save in Download (later ones save the app's own files there).
+        with_env(&self.app, |env, activity| {
+            let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I").ok()?.i().ok()?;
+            if sdk > 28 {
+                return Some(None);
+            }
+            let perm = env.new_string("android.permission.WRITE_EXTERNAL_STORAGE").ok()?;
+            let given = env.call_method(activity, "checkSelfPermission", "(Ljava/lang/String;)I", &[jni::objects::JValue::Object(&perm)]).ok()?.i().ok()? == 0;
+            Some(Some(given))
+        })
+        .flatten()
+    }
+
+    fn ask_storage(&mut self) {
+        use jni::objects::JValue;
+        with_env(&self.app, |env, activity| {
+            let perm = env.new_string("android.permission.WRITE_EXTERNAL_STORAGE").ok()?;
+            let list = env.new_object_array(1, "java/lang/String", &perm).ok()?;
+            env.call_method(activity, "requestPermissions", "([Ljava/lang/String;I)V", &[JValue::Object(&list), JValue::Int(3)]).ok()?;
+            Some(())
+        });
+    }
+
+    /// Android's own page where a permission can be changed or taken back.
+    fn open_permission_settings(&mut self, which: &str) {
+        use jni::objects::JValue;
+        self.notes_cache = None;
+        self.battery_cache = None;
+        let opened = with_env(&self.app, |env, activity| {
+            let (action, by_package) = match which {
+                "notifications" => ("android.settings.APP_NOTIFICATION_SETTINGS", false),
+                "battery" => ("android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS", false),
+                _ => ("android.settings.APPLICATION_DETAILS_SETTINGS", true),
+            };
+            let a = env.new_string(action).ok()?;
+            let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&a)]).ok()?;
+            if by_package {
+                let u = env.new_string(format!("package:{}", service::PKG)).ok()?;
+                let u = env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&u)]).ok()?.l().ok()?;
+                env.call_method(&intent, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;", &[JValue::Object(&u)]).ok()?;
+            } else {
+                let key = env.new_string("android.provider.extra.APP_PACKAGE").ok()?;
+                let pkg = env.new_string(service::PKG).ok()?;
+                env.call_method(&intent, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&key), JValue::Object(&pkg)]).ok()?;
+            }
+            env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)]).ok()?;
+            Some(())
+        });
+        if opened.is_none() {
+            // The app's own page in Settings has all of them.
+            if which != "app" {
+                self.open_permission_settings("app");
+            }
+        }
+    }
+
+    fn release_folder(&mut self, tree: &str) -> bool {
+        use jni::objects::JValue;
+        if mover::waiting_for(tree) {
+            return false;
+        }
+        let done = with_env(&self.app, |env, activity| {
+            let resolver = env.call_method(activity, "getContentResolver", "()Landroid/content/ContentResolver;", &[]).ok()?.l().ok()?;
+            let u = env.new_string(tree).ok()?;
+            let u = env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&u)]).ok()?.l().ok()?;
+            env.call_method(&resolver, "releasePersistableUriPermission", "(Landroid/net/Uri;I)V", &[JValue::Object(&u), JValue::Int(3)]).ok()?;
+            Some(())
+        })
+        .is_some();
+        // The folder lists don't offer it any more.
+        *self.picked.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if done {
+            self.notice = Some("Folder given back · downloads go to Download/BandwidthGoblin".to_owned());
+        }
+        done
+    }
+
+    fn folder_in_use(&mut self, tree: &str) -> bool {
+        mover::waiting_for(tree)
     }
 
     fn pick_folder(&mut self) {
@@ -423,6 +491,10 @@ impl Host for AndroidHost {
         if mover::is_tree(folder) {
             mover::expect(id, folder);
         }
+    }
+
+    fn moved_to(&mut self, id: u64) -> Option<String> {
+        mover::moved_place(id)
     }
 
     fn share_item(&mut self, item: &bg_ui::model::Item) {
@@ -581,17 +653,28 @@ impl Host for AndroidHost {
 
     /// NotificationManager.areNotificationsEnabled (the permission on 13+, the switch on all).
     fn notifications_allowed(&mut self) -> Option<bool> {
+        // Asked of Android at most every 2 s (Settings draws every frame while it moves).
+        if let Some((at, v)) = self.notes_cache {
+            if at.elapsed() < std::time::Duration::from_secs(2) {
+                return v;
+            }
+        }
+        let v = (|| -> Option<bool> {
         use jni::objects::JValue;
         with_env(&self.app, |env, activity| {
             let name = env.new_string("notification").ok()?;
             let nm = env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)]).ok()?.l().ok()?;
             env.call_method(&nm, "areNotificationsEnabled", "()Z", &[]).ok()?.z().ok()
         })
+    })();
+        self.notes_cache = Some((std::time::Instant::now(), v));
+        v
     }
 
     /// The system's question the first time; after that (Android stops asking once it was
     /// turned down), the app's own notification settings page.
     fn ask_notifications(&mut self) {
+        self.notes_cache = None;
         use jni::objects::JValue;
         if !self.asked_from_settings && ask_notifications(&self.app) {
             self.asked_from_settings = true;
@@ -614,8 +697,9 @@ impl Host for AndroidHost {
 
     fn running(&mut self, active: usize, speed: f64, notify: bool, background: bool) {
         service::running(active, speed, notify, background);
-        // Mobile data next to Wi-Fi: asked for while something downloads, given back after.
-        service::want_cellular(active > 0);
+        // Mobile data next to Wi-Fi: asked for while something downloads and mobile data is on
+        // for downloads, given back after.
+        service::want_cellular(active > 0 && self.mobile_wanted);
         // The last download just ended (or the app just started with none going): let other apps see the files.
         if active == 0 && self.last_active != 0 {
             with_env(&self.app, |env, activity| {
@@ -624,21 +708,31 @@ impl Host for AndroidHost {
             });
         }
         self.last_active = active;
-        if active > 0 && (!self.asked.battery || (notify && !self.asked.notifications)) {
-            self.ask_once(notify);
-        }
+        // (No asking here any more: the "Before you begin" page asks, with the reasons.)
+        let _ = notify;
     }
 
     fn battery_unrestricted(&mut self) -> Option<bool> {
+        // Asked of Android at most every 2 s (Settings draws every frame while it moves).
+        if let Some((at, v)) = self.battery_cache {
+            if at.elapsed() < std::time::Duration::from_secs(2) {
+                return v;
+            }
+        }
+        let v = (|| -> Option<bool> {
         with_env(&self.app, |env, activity| {
             let name = env.new_string("power").ok()?;
             let pm = env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[jni::objects::JValue::Object(&name)]).ok()?.l().ok()?;
             let pkg = env.new_string(service::PKG).ok()?;
             env.call_method(&pm, "isIgnoringBatteryOptimizations", "(Ljava/lang/String;)Z", &[jni::objects::JValue::Object(&pkg)]).ok()?.z().ok()
         })
+    })();
+        self.battery_cache = Some((std::time::Instant::now(), v));
+        v
     }
 
     fn ask_battery(&mut self) {
+        self.battery_cache = None;
         use jni::objects::JValue;
         let asked = with_env(&self.app, |env, activity| {
             let action = env.new_string("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS").ok()?;
@@ -796,26 +890,12 @@ fn clipboard(app: &AndroidApp, put: Option<&str>) -> Option<String> {
 
 /// %XX escapes in a link handed over in a query string ("+" left as it is: links keep theirs).
 fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    bg_ui::link::percent_decode(s)
 }
 
 /// The text of the intent that opened the activity: EXTRA_TEXT of a SEND, or the link of a
 /// VIEW. The intent is then replaced by an empty one, so it isn't handled twice.
-fn shared_text(app: &AndroidApp) -> Option<String> {
+fn shared_text(app: &AndroidApp) -> Option<(String, bool)> {
     use jni::objects::{JString, JValue};
     with_env(app, |env, activity| {
         let intent = env.call_method(activity, "getIntent", "()Landroid/content/Intent;", &[]).ok()?.l().ok()?;
@@ -827,12 +907,16 @@ fn shared_text(app: &AndroidApp) -> Option<String> {
             return None;
         }
         let action: String = env.get_string(&JString::from(action)).ok()?.into();
+        let from_view = action == "android.intent.action.VIEW";
         let text = match action.as_str() {
             "android.intent.action.SEND" => {
                 let key = env.new_string("android.intent.extra.TEXT").ok()?;
                 // Some apps put the text in as a CharSequence, which getStringExtra won't give.
                 let chars = env.call_method(&intent, "getCharSequenceExtra", "(Ljava/lang/String;)Ljava/lang/CharSequence;", &[JValue::Object(&key)]).ok()?.l().ok()?;
                 if chars.is_null() {
+                    // Nothing this app takes (a file sent as a stream, say): handled, not read again.
+                    let empty = env.new_object("android/content/Intent", "()V", &[]).ok()?;
+                    let _ = env.call_method(activity, "setIntent", "(Landroid/content/Intent;)V", &[JValue::Object(&empty)]);
                     return None;
                 }
                 env.call_method(&chars, "toString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?
@@ -844,10 +928,16 @@ fn shared_text(app: &AndroidApp) -> Option<String> {
                     let scheme = env.call_method(&uri, "getScheme", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
                     let scheme = if scheme.is_null() { String::new() } else { env.get_string(&JString::from(scheme)).ok()?.into() };
                     if scheme == "content" || scheme == "file" {
-                        let copied = files::copy_torrent(env, activity, &uri);
+                        // Never the app's own private files (another app could name them).
+                        let own = scheme == "file" && private_path(env, activity, &uri);
                         let empty = env.new_object("android/content/Intent", "()V", &[]).ok()?;
                         let _ = env.call_method(activity, "setIntent", "(Landroid/content/Intent;)V", &[JValue::Object(&empty)]);
-                        return copied.and_then(|path| bg_engine::torrent_file_link(&path));
+                        if !own {
+                            if let Ok(global) = env.new_global_ref(&uri) {
+                                service::copy_torrent_later(global);
+                            }
+                        }
+                        return None;
                     }
                 }
                 env.call_method(&intent, "getDataString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?
@@ -859,11 +949,11 @@ fn shared_text(app: &AndroidApp) -> Option<String> {
         if text.is_null() {
             return None;
         }
-        env.get_string(&JString::from(text)).ok().map(String::from)
+        env.get_string(&JString::from(text)).ok().map(|t| (String::from(t), from_view))
     })
     // Any app can share to this one: a link or a few is all it takes, so a huge share
     // (64 KB and up) is turned away rather than parsed.
-    .filter(|t| !t.trim().is_empty() && t.len() <= 64 * 1024)
+    .filter(|(t, _)| !t.trim().is_empty() && t.len() <= 64 * 1024)
 }
 
 /// Android's text size setting (1.0 normal, up to 2.0), from the activity's Configuration.
@@ -913,9 +1003,14 @@ fn networks(app: &AndroidApp) -> Option<Vec<bg_ui::model::PlatformNet>> {
         let mut out = Vec::new();
         let mut handles = Vec::new();
         for i in 0..env.get_array_length(&all).ok()? {
-            let net = env.get_object_array_element(&all, i).ok()?;
-            let caps = env.call_method(&cm, "getNetworkCapabilities", "(Landroid/net/Network;)Landroid/net/NetworkCapabilities;", &[JValue::Object(&net)]).ok()?.l().ok()?;
-            let links = env.call_method(&cm, "getLinkProperties", "(Landroid/net/Network;)Landroid/net/LinkProperties;", &[JValue::Object(&net)]).ok()?.l().ok()?;
+            // One network that can't be read is skipped, not the whole list.
+            let Some(item) = read_network(env, &cm, &all, i) else {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                continue;
+            };
+            let (net, caps, links) = item;
             if caps.is_null() || links.is_null() {
                 continue;
             }
@@ -938,11 +1033,12 @@ fn networks(app: &AndroidApp) -> Option<Vec<bg_ui::model::PlatformNet>> {
             } else {
                 (NetKind::UsbEthernet, "Ethernet")
             };
-            let iface = env.call_method(&links, "getInterfaceName", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
-            if iface.is_null() {
+            let Some(iface) = env.call_method(&links, "getInterfaceName", "()Ljava/lang/String;", &[]).ok().and_then(|v| v.l().ok()).filter(|o| !o.is_null()) else {
                 continue;
-            }
-            let iface: String = env.get_string(&JString::from(iface)).ok()?.into();
+            };
+            let Some(iface) = env.get_string(&JString::from(iface)).ok().map(String::from) else {
+                continue;
+            };
             let base = iface.strip_prefix("v4-").unwrap_or(&iface).to_owned();
             // The network's handle, for tying a socket to it (android_setsocknetwork).
             if let Some(handle) = env.call_method(&net, "getNetworkHandle", "()J", &[]).ok().and_then(|v| v.j().ok()) {
@@ -1056,4 +1152,37 @@ fn probe_tagging() {
             log::warn!("tag {iface} -> {target}: {result}");
         }
     }
+}
+
+/// A file:// uri pointing into this app's own storage (its data or cache folders).
+fn private_path(env: &mut jni::JNIEnv, activity: &jni::objects::JObject, uri: &jni::objects::JObject) -> bool {
+    let out = (|| {
+        let path = env.call_method(uri, "getPath", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+        if path.is_null() {
+            return Some(true);
+        }
+        let path: String = env.get_string(&jni::objects::JString::from(path)).ok()?.into();
+        let info = env.call_method(activity, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;", &[]).ok()?.l().ok()?;
+        let data = env.get_field(&info, "dataDir", "Ljava/lang/String;").ok()?.l().ok()?;
+        let data: String = env.get_string(&jni::objects::JString::from(data)).ok()?.into();
+        // Both sides canonical: /data/user/0/<pkg> and /data/data/<pkg> are the same place.
+        let canonical = std::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(path);
+        let data_real = std::fs::canonicalize(&data).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| data.clone());
+        let pkg = std::path::Path::new(&data).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Some(canonical.starts_with(&data) || canonical.starts_with(&data_real) || (!pkg.is_empty() && canonical.contains(&format!("/{pkg}/"))) || canonical.contains(".."))
+    })();
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    out.unwrap_or(true)
+}
+
+/// One of ConnectivityManager's networks with its capabilities and link properties (None if
+/// any of them can't be read).
+fn read_network<'a>(env: &mut jni::JNIEnv<'a>, cm: &jni::objects::JObject, all: &jni::objects::JObjectArray, i: i32) -> Option<(jni::objects::JObject<'a>, jni::objects::JObject<'a>, jni::objects::JObject<'a>)> {
+    use jni::objects::JValue;
+    let net = env.get_object_array_element(all, i).ok()?;
+    let caps = env.call_method(cm, "getNetworkCapabilities", "(Landroid/net/Network;)Landroid/net/NetworkCapabilities;", &[JValue::Object(&net)]).ok()?.l().ok()?;
+    let links = env.call_method(cm, "getLinkProperties", "(Landroid/net/Network;)Landroid/net/LinkProperties;", &[JValue::Object(&net)]).ok()?.l().ok()?;
+    (!caps.is_null() && !links.is_null()).then_some((net, caps, links))
 }

@@ -7,11 +7,12 @@
 
 use crate::limit::SpeedLimit;
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
@@ -33,6 +34,8 @@ pub struct Route {
     pub gone: CancellationToken,
     /// Its own speed limit.
     pub pace: Arc<SpeedLimit>,
+    /// Its door for others to come in, while it has one.
+    pub door: crate::doors::Slot,
 }
 
 #[derive(Default)]
@@ -49,6 +52,7 @@ struct Shared {
 
 pub struct Relay {
     pub port: u16,
+    limit: Arc<SpeedLimit>,
     shared: Arc<Shared>,
 }
 
@@ -58,7 +62,7 @@ impl Relay {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
         let shared = Arc::new(Shared::default());
-        let for_task = shared.clone();
+        let (for_task, for_all) = (shared.clone(), limit.clone());
         tokio::spawn(async move {
             loop {
                 // Too many open files, for one: that passes, and torrents still need this.
@@ -72,7 +76,7 @@ impl Relay {
                 });
             }
         });
-        Ok(Relay { port, shared })
+        Ok(Relay { port, limit: for_all, shared })
     }
 
     /// The networks to use from now on. When one joins the others, it is given its share of the
@@ -99,6 +103,20 @@ impl Relay {
         } else {
             own.remove(&port);
         }
+    }
+
+    /// The network, if connections may go over it now.
+    pub(crate) fn route(&self, id: &str) -> Option<Route> {
+        let routes = self.shared.routes.lock().unwrap_or_else(|e| e.into_inner());
+        routes.iter().find(|route| route.id == id && !route.closed.load(Ordering::Relaxed) && !route.gone.is_cancelled()).cloned()
+    }
+
+    /// Carries a connection that came in from outside; `home` is the torrent library's end.
+    pub(crate) async fn bring_in(&self, guest: Peer, home: TcpStream, route: Route) {
+        let open = self.shared.open.lock().unwrap_or_else(|e| e.into_inner()).entry(route.id.clone()).or_default().clone();
+        open.fetch_add(1, Ordering::Relaxed);
+        let _open = Open(open);
+        carry(home, guest, &route, &self.shared, &self.limit).await;
     }
 
     /// Bytes each network has delivered through the relay so far.
@@ -191,23 +209,106 @@ async fn serve(mut client: TcpStream, shared: Arc<Shared>, limit: Arc<SpeedLimit
     let open_of = |id: &str| shared.open.lock().unwrap_or_else(|e| e.into_inner()).entry(id.to_string()).or_default().clone();
     routes.retain(|route| !route.closed.load(Ordering::Relaxed) && !route.gone.is_cancelled());
     routes.sort_by_key(|route| open_of(&route.id).load(Ordering::Relaxed));
-    let mut connected = None;
-    for route in routes {
+    let tries = routes.into_iter().map(|route| {
         let open = open_of(&route.id);
         open.fetch_add(1, Ordering::Relaxed);
         let guard = Open(open);
-        if let Ok(Ok(peer)) = tokio::time::timeout(Duration::from_secs(10), connect_via(&route.id, route.address, target)).await {
-            connected = Some((peer, route, guard));
-            break;
+        async move {
+            let peer = tokio::time::timeout(Duration::from_secs(10), reach(&route, target)).await.ok()?.ok()?;
+            Some((peer, route, guard))
         }
-    }
+    });
+    let mut said = [0u8];
+    // Once the library has hung up, nobody wants the connection any more. (It says nothing before
+    // it has its answer.)
+    let connected = tokio::select! {
+        connected = first_of(tries) => connected,
+        Ok(0) | Err(_) = client.peek(&mut said) => return Ok(()),
+    };
     let Some((peer, route, _guard)) = connected else {
         client.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
         return Err(bad("peer unreachable"));
     };
     client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+    let live = Live(shared.clone(), shared.next.fetch_add(1, Ordering::Relaxed));
+    let end = CancellationToken::new();
+    shared.live.lock().unwrap_or_else(|e| e.into_inner()).insert(live.1, end.clone());
+    tokio::select! {
+        _ = carry(client, peer, &route, &shared, &limit) => {}
+        _ = end.cancelled() => {}
+    }
+    Ok(())
+}
+
+/// The first try that comes to something. The next begins when one fails, or after two seconds with
+/// no answer: the library waits ten seconds for a peer, and every network has to get its turn in those.
+async fn first_of<T, F: Future<Output = Option<T>>>(mut tries: impl ExactSizeIterator<Item = F>) -> Option<T> {
+    use futures_util::StreamExt;
+    let mut running = futures_util::stream::FuturesUnordered::new();
+    loop {
+        running.extend(tries.next());
+        tokio::select! {
+            done = running.next() => match done {
+                Some(None) => {}
+                // (Nothing runs any more: all have failed.)
+                done => return done.flatten(),
+            },
+            _ = tokio::time::sleep(Duration::from_secs(2)), if tries.len() > 0 => {}
+        }
+    }
+}
+
+/// A connection to another person's program, whichever way it goes.
+pub(crate) struct Peer {
+    pub from: Box<dyn AsyncRead + Send + Unpin>,
+    pub to: Box<dyn AsyncWrite + Send + Unpin>,
+}
+
+impl Peer {
+    pub fn of_tcp(stream: TcpStream) -> Peer {
+        let (from, to) = stream.into_split();
+        Peer { from: Box::new(from), to: Box::new(to) }
+    }
+
+    pub fn of_utp((from, to): (librqbit_utp::UtpStreamReadHalf, librqbit_utp::UtpStreamWriteHalf)) -> Peer {
+        Peer { from: Box::new(from), to: Box::new(to) }
+    }
+}
+
+/// Connects over the network: by TCP, and if that takes a second or fails by uTP too, where the
+/// network has a door for it. Whichever is there first.
+async fn reach(route: &Route, target: SocketAddr) -> std::io::Result<Peer> {
+    let door = route.door.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // (BG_NO_TCP, for tests: as with a peer TCP doesn't get to.)
+    let by_tcp = async {
+        if crate::net::dev_var("BG_NO_TCP").is_some() {
+            return Err(std::io::ErrorKind::HostUnreachable.into());
+        }
+        connect_via(&route.id, route.address, target).await.map(Peer::of_tcp)
+    };
+    let Some(door) = door else { return by_tcp.await };
+    let by_utp = door.utp_to(target);
+    tokio::pin!(by_tcp, by_utp);
+    let first = tokio::select! {
+        done = &mut by_tcp => Some(done),
+        _ = tokio::time::sleep(Duration::from_secs(1)) => None,
+    };
+    match first {
+        Some(Ok(peer)) => Ok(peer),
+        Some(Err(_)) => by_utp.await,
+        None => tokio::select! {
+            Ok(peer) = &mut by_tcp => Ok(peer),
+            Ok(peer) = &mut by_utp => Ok(peer),
+            else => Err(std::io::ErrorKind::HostUnreachable.into()),
+        },
+    }
+}
+
+/// Passes everything on between the torrent library and a peer until either has had enough, the
+/// network is gone or it has reached its limit; and counts it.
+async fn carry(client: TcpStream, peer: Peer, route: &Route, shared: &Shared, limit: &SpeedLimit) {
     let carried = shared.carried.lock().unwrap_or_else(|e| e.into_inner()).entry(route.id.clone()).or_default().clone();
-    let (mut from_peer, mut to_peer) = peer.into_split();
+    let Peer { from: mut from_peer, to: mut to_peer } = peer;
     let (mut from_client, mut to_client) = client.into_split();
     let up = async {
         let mut buffer = vec![0u8; 16 * 1024];
@@ -244,18 +345,13 @@ async fn serve(mut client: TcpStream, shared: Arc<Shared>, limit: Arc<SpeedLimit
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     };
-    let end = CancellationToken::new();
-    let _live = Live(shared.clone(), shared.next.fetch_add(1, Ordering::Relaxed));
-    shared.live.lock().unwrap_or_else(|e| e.into_inner()).insert(_live.1, end.clone());
     // Either side closing ends the connection.
     tokio::select! {
         _ = up => {}
         _ = down => {}
         _ = limit_reached => {}
         _ = route.gone.cancelled() => {}
-        _ = end.cancelled() => {}
     }
-    Ok(())
 }
 
 /// The network's own address, where a socket can't be tied to the device (Windows, and Linux
@@ -345,12 +441,56 @@ mod tests {
     #[tokio::test]
     async fn a_peer_cannot_be_an_address_inside_the_users_own_network() {
         let relay = Relay::start(Arc::new(SpeedLimit::default())).await.unwrap();
-        relay.set_routes(vec![Route { id: "default".into(), address: None, counter: Default::default(), sent: Default::default(), closed: Default::default(), gone: Default::default(), pace: Default::default() }]);
+        relay.set_routes(vec![Route { id: "default".into(), address: None, counter: Default::default(), sent: Default::default(), closed: Default::default(), gone: Default::default(), pace: Default::default(), door: Default::default() }]);
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, relay.port)).await.unwrap();
         client.write_all(&[5, 1, 0, 5, 1, 0, 1, 192, 168, 1, 1, 0, 80]).await.unwrap();
         let mut answer = [0u8; 12];
         client.read_exact(&mut answer).await.unwrap();
         assert_eq!(answer[..4], [5, 0, 5, 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_network_gets_its_turn_before_the_library_gives_up() {
+        // What each network does: after so many seconds, whether it got there.
+        async fn after(tries: &[(u64, bool)]) -> (Option<usize>, u64) {
+            let begun = tokio::time::Instant::now();
+            let found = first_of(tries.iter().enumerate().map(|(i, &(secs, there))| async move {
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                there.then_some(i)
+            }));
+            (found.await, begun.elapsed().as_secs())
+        }
+        // Two that never answer don't keep the third from it.
+        assert_eq!(after(&[(10, false), (10, false), (1, true)]).await, (Some(2), 5));
+        // One that fails is followed at once, and a slow one may still be the first.
+        assert_eq!(after(&[(0, false), (1, true)]).await, (Some(1), 1));
+        assert_eq!(after(&[(3, true), (10, false)]).await, (Some(0), 3));
+        assert_eq!(after(&[(1, false), (1, false)]).await, (None, 2));
+        assert_eq!(after(&[]).await, (None, 0));
+    }
+
+    #[tokio::test]
+    async fn a_connection_nobody_wants_any_more_is_given_up_at_once() {
+        // Reserved for documentation: nothing ever answers there.
+        let relay = Relay::start(Arc::new(SpeedLimit::default())).await.unwrap();
+        let route = Route { id: "default".into(), address: None, counter: Default::default(), sent: Default::default(), closed: Default::default(), gone: Default::default(), pace: Default::default(), door: Default::default() };
+        relay.set_routes(vec![route]);
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, relay.port)).await.unwrap();
+        client.write_all(&[5, 1, 0, 5, 1, 0, 1, 203, 0, 113, 1, 0, 80]).await.unwrap();
+        client.read_exact(&mut [0u8; 2]).await.unwrap();
+        let open = || relay.shared.open.lock().unwrap().get("default").map_or(0, |n| n.load(Ordering::Relaxed));
+        let within = |secs: u64| std::time::Instant::now() + Duration::from_secs(secs);
+        let until = within(3);
+        while open() == 0 && std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // (Where such an address is refused at once there is nothing to give up.)
+        drop(client);
+        let until = within(3);
+        while open() > 0 {
+            assert!(std::time::Instant::now() < until, "it keeps trying");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     #[tokio::test]
@@ -366,7 +506,7 @@ mod tests {
         });
         let relay = Relay::start(Arc::new(SpeedLimit::default())).await.unwrap();
         let counter = Arc::new(AtomicU64::new(0));
-        relay.set_routes(vec![Route { id: "default".into(), address: Some(Ipv4Addr::LOCALHOST.into()), counter: counter.clone(), sent: Default::default(), closed: Default::default(), gone: Default::default(), pace: Default::default() }]);
+        relay.set_routes(vec![Route { id: "default".into(), address: Some(Ipv4Addr::LOCALHOST.into()), counter: counter.clone(), sent: Default::default(), closed: Default::default(), gone: Default::default(), pace: Default::default(), door: Default::default() }]);
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, relay.port)).await.unwrap();
         client.write_all(&[5, 1, 0]).await.unwrap();
         let mut answer = [0u8; 2];

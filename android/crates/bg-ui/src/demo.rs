@@ -207,6 +207,7 @@ impl Backend for Demo {
                 by_network: Vec::new(),
                 folder: "Downloads/BandwidthGoblin".into(),
                 waiting: false,
+                unanswered: false,
                 networks: None,
             },
             got: vec![0.0; self.nets.len()],

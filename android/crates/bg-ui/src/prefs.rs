@@ -52,6 +52,10 @@ pub struct Prefs {
     pub settings_opens: u32,
     /// A link has come in from the Firefox extension: it is set up, and no longer offered.
     pub extension_linked: bool,
+    /// The permissions page version last answered (Skip or Continue); 0: never seen.
+    pub perm_answered: u32,
+    /// After a Skip, the page came back once at a first long download.
+    pub perm_reasked: bool,
     pub nets: NetPrefs,
     /// Lines this version doesn't know (from a newer one): kept and written back as they were.
     pub extra: Vec<String>,
@@ -80,6 +84,8 @@ impl Default for Prefs {
             saver_pause: true,
             settings_opens: 0,
             extension_linked: false,
+            perm_answered: 0,
+            perm_reasked: false,
             nets: NetPrefs::default(),
             extra: Vec::new(),
         }
@@ -114,8 +120,8 @@ fn unesc(s: &str) -> String {
 
 /// Whether this version knows a key (others are kept for the version that wrote them).
 fn known(key: &str) -> bool {
-    const KEYS: [&str; 20] = [
-        "theme", "folder", "at_once", "shared", "cancel_without_asking", "detailed", "performance", "quality", "av1", "subtitles", "sound_only", "sound", "seeding", "open_torrents", "mobile_data", "notifications", "background", "settings_opens", "extension_linked", "saver_pause",
+    const KEYS: [&str; 22] = [
+        "theme", "folder", "at_once", "shared", "cancel_without_asking", "detailed", "performance", "quality", "av1", "subtitles", "sound_only", "sound", "seeding", "open_torrents", "mobile_data", "notifications", "background", "settings_opens", "extension_linked", "saver_pause", "perm_answered", "perm_reasked",
     ];
     KEYS.contains(&key) || key.strip_prefix("net.").and_then(|r| r.rsplit_once('.')).is_some_and(|(_, f)| matches!(f, "name" | "icon" | "speed" | "cap" | "capmb" | "off"))
 }
@@ -128,7 +134,12 @@ impl Prefs {
         let extra = std::mem::take(&mut self.extra);
         // Not settings: what the app has learned (the extension is set up, Settings was seen).
         let (opens, linked) = (self.settings_opens, self.extension_linked);
-        *self = Prefs { nets, extra, settings_opens: opens, extension_linked: linked, ..Prefs::default() };
+        // (What the user answered about permissions isn't a setting either.)
+        let (answered, reasked) = (self.perm_answered, self.perm_reasked);
+        // "Use mobile data too" stays as it was, for the same reason as the data limits: it
+        // stands for money, and a reset must not switch mobile data back on.
+        let mobile_data = self.mobile_data;
+        *self = Prefs { nets, extra, settings_opens: opens, extension_linked: linked, mobile_data, perm_answered: answered, perm_reasked: reasked, ..Prefs::default() };
     }
 
     pub fn max_height(&self) -> Option<u32> {
@@ -172,6 +183,8 @@ impl Prefs {
             format!("saver_pause={}", b(self.saver_pause)),
             format!("settings_opens={}", self.settings_opens),
             format!("extension_linked={}", b(self.extension_linked)),
+            format!("perm_answered={}", self.perm_answered),
+            format!("perm_reasked={}", b(self.perm_reasked)),
         ];
         let mut nets: Vec<String> = Vec::new();
         // A name left blank is no name: not saved.
@@ -280,6 +293,8 @@ impl Prefs {
             "saver_pause" => put!(self.saver_pause, flag(v)),
             "settings_opens" => put!(self.settings_opens, v.parse().ok().filter(|n| *n < 1_000_000)),
             "extension_linked" => put!(self.extension_linked, flag(v)),
+            "perm_answered" => put!(self.perm_answered, v.parse().ok().filter(|n| *n < 1000)),
+            "perm_reasked" => put!(self.perm_reasked, flag(v)),
             _ => {
                 let Some(rest) = key.strip_prefix("net.") else {
                     return false;
@@ -287,7 +302,13 @@ impl Prefs {
                 let Some((id, what)) = rest.rsplit_once('.') else {
                     return false;
                 };
-                let id = unesc(id);
+                // Settings saved under an interface name (before networks had stable ids) go to
+                // the network they belonged to, so they keep working after Android renames it.
+                let raw = unesc(id);
+                let id = stable_net_key(&raw);
+                // (An old interface's "off" is carried over to its network: dropping it would
+                // quietly put mobile data back to use, which can cost money; a carried-over off
+                // shows on the Networks page and is one tap to undo.)
                 match what {
                     "name" => {
                         self.nets
@@ -312,14 +333,15 @@ impl Prefs {
                     // Older files kept the limit in GB.
                     "cap" => match v.parse::<u64>().ok().filter(|n| (1..=500).contains(n)) {
                         Some(n) => {
-                            self.nets.data_caps.insert(id, n * 1024);
+                            let n = n * 1024;
+                            self.nets.data_caps.entry(id).and_modify(|c| *c = (*c).min(n)).or_insert(n);
                             true
                         }
                         None => false,
                     },
                     "capmb" => match v.parse::<u64>().ok().filter(|n| (50..=512_000).contains(n)) {
                         Some(n) => {
-                            self.nets.data_caps.insert(id, n);
+                            self.nets.data_caps.entry(id).and_modify(|c| *c = (*c).min(n)).or_insert(n);
                             true
                         }
                         None => false,
@@ -374,6 +396,29 @@ impl Prefs {
     }
 }
 
+/// A network's settings key: an interface name from older settings becomes the stable id of its
+/// kind (rmnet1, v4-rmnet2, ccmni0 → "mobile"; wlan0, v4-wlan0 → "wifi"); anything else stays.
+pub fn stable_net_key(id: &str) -> String {
+    let base = id.strip_prefix("v4-").unwrap_or(id);
+    if ["rmnet", "ccmni", "pdp", "seth", "rev_rmnet", "sipa_eth"].iter().any(|p| base.starts_with(p)) {
+        "mobile".to_owned()
+    } else if base.starts_with("wlan") {
+        "wifi".to_owned()
+    } else if ["tun", "ppp", "ipsec"].iter().any(|p| base.starts_with(p)) {
+        // The others as the Networks page names them ("net-" + the phone's word for it).
+        "net-vpn".to_owned()
+    } else if ["rndis", "usb"].iter().any(|p| base.starts_with(p)) {
+        "net-usb".to_owned()
+    } else if base.starts_with("eth") {
+        "net-ethernet".to_owned()
+    } else if ["bt-pan", "bnep"].iter().any(|p| base.starts_with(p)) {
+        "net-bluetooth".to_owned()
+    } else {
+        // An interface's v4- twin (464xlat) is the same network: one count, not two.
+        base.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,10 +433,10 @@ mod tests {
             sound_only: true,
             ..Prefs::default()
         };
-        p.nets.names.insert("wlan0".into(), "Home".into());
-        p.nets.icons.insert("wlan0".into(), Icon::Router);
-        p.nets.data_caps.insert("rmnet.0".into(), 10_240);
-        p.nets.speed_limits.insert("wlan0".into(), 4);
+        p.nets.names.insert("wifi".into(), "Home".into());
+        p.nets.icons.insert("wifi".into(), Icon::Router);
+        p.nets.data_caps.insert("mobile".into(), 10_240);
+        p.nets.speed_limits.insert("wifi".into(), 4);
         let (back, bad) = Prefs::from_text(&p.to_text());
         assert_eq!(bad, 0);
         assert_eq!(back, p);
@@ -415,15 +460,16 @@ mod tests {
         assert_eq!(p.theme, Theme::Dark);
         assert_eq!(p.at_once, 3);
         assert_eq!(p.quality, 1);
-        assert_eq!(p.nets.data_caps.get("wlan0"), Some(&(12 * 1024)));
+        // (An old interface key lands on its network's stable id.)
+        assert_eq!(p.nets.data_caps.get("wifi"), Some(&(12 * 1024)));
     }
 
     #[test]
     fn keeps_networks_switched_off() {
         let mut p = Prefs::default();
-        p.nets.off.insert("wlan.0".into());
+        p.nets.off.insert("net-usb.0".into());
         let back = Prefs::from_text(&p.to_text()).0;
-        assert!(back.nets.off.contains("wlan.0"));
+        assert!(back.nets.off.contains("net-usb.0"));
     }
 
     #[test]
@@ -436,5 +482,33 @@ mod tests {
         p.reset();
         assert_eq!(p.theme, Theme::Device);
         assert_eq!(p.nets.data_caps.get("rmnet0"), Some(&5));
+    }
+
+    #[test]
+    fn reset_leaves_mobile_data_off() {
+        let mut p = Prefs { mobile_data: false, ..Prefs::default() };
+        p.reset();
+        assert!(!p.mobile_data, "a reset must not switch mobile data back on");
+        // A fresh reset changes nothing more: the button can tell.
+        let mut again = p.clone();
+        again.reset();
+        assert_eq!(again, p);
+    }
+
+    #[test]
+    fn old_interface_keys_move_to_stable_ids() {
+        let (p, _) = Prefs::from_text("net.v4-rmnet1.capmb=2048\nnet.rmnet2.capmb=1024\nnet.wlan0.off=yes\nnet.usb0.speed=3");
+        assert_eq!(p.nets.data_caps.get("mobile"), Some(&1024), "the stricter cap wins");
+        // An old interface's "off" goes to its network (visible there, one tap to undo).
+        assert!(p.nets.off.contains("wifi"));
+        assert_eq!(p.nets.speed_limits.get("net-usb"), Some(&3));
+    }
+
+    #[test]
+    fn a_v4_twin_is_the_same_network() {
+        assert_eq!(stable_net_key("v4-sipa_eth0"), "mobile");
+        assert_eq!(stable_net_key("v4-unknown0"), "unknown0");
+        assert_eq!(stable_net_key("tun0"), "net-vpn");
+        assert_eq!(stable_net_key("v4-rmnet9"), "mobile");
     }
 }

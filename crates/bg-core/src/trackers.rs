@@ -63,6 +63,19 @@ impl Way {
     fn open(&self) -> bool {
         !self.route.closed.load(Ordering::Relaxed) && !self.route.gone.is_cancelled()
     }
+    /// The port others can reach us at over this network, if there is one.
+    fn door(&self) -> Option<u16> {
+        lock(&self.route.door).as_ref().map(|door| door.port())
+    }
+    /// What trackers are told: they want a number in any case.
+    fn port(&self) -> u16 {
+        self.door().unwrap_or(PORT)
+    }
+    async fn port_changes(&self, from: u16) {
+        while self.port() == from {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
     /// A network that only leads to this computer (tests).
     fn loopback(&self) -> bool {
         self.route.address.is_some_and(|a| a.is_loopback())
@@ -112,6 +125,22 @@ pub fn magnet_with(link: &str, tracker: &str) -> String {
     });
     let tracker = format!("tr={}", percent_encoding::utf8_percent_encode(tracker, percent_encoding::NON_ALPHANUMERIC));
     format!("{head}?{}", kept.chain([tracker.as_str()]).collect::<Vec<_>>().join("&"))
+}
+
+/// The name of what a torrent file brings, and how big all of it is.
+pub fn name_and_size(bytes: &[u8]) -> Option<(String, u64)> {
+    let root = parse(bytes)?;
+    let info = root.get(b"info")?;
+    let text = |key: &[u8]| match info.get(key) {
+        Some(Value::Bytes(raw)) => std::str::from_utf8(raw).ok().map(str::to_string),
+        _ => None,
+    };
+    let length = |value: &Value| value.get(b"length").and_then(Value::int).and_then(|n| u64::try_from(n).ok());
+    let size = match info.get(b"files") {
+        Some(Value::List(files)) => files.iter().map(length).try_fold(0u64, |all, one| all.checked_add(one?))?,
+        _ => length(info)?,
+    };
+    Some((text(b"name.utf-8").or_else(|| text(b"name"))?, size))
 }
 
 pub fn describe_file(bytes: &[u8]) -> Option<Described> {
@@ -236,6 +265,7 @@ struct Announce {
     uploaded: u64,
     event: Event,
     key: u32,
+    port: u16,
 }
 
 #[derive(Debug, PartialEq)]
@@ -278,7 +308,7 @@ fn udp_announce_packet(connection: u64, transaction: u32, a: &Announce) -> Vec<u
     out.extend(0u32.to_be_bytes()); // our address: the one it comes from
     out.extend(a.key.to_be_bytes());
     out.extend((-1i32).to_be_bytes()); // as many peers as it likes to give
-    out.extend(PORT.to_be_bytes());
+    out.extend(a.port.to_be_bytes());
     out
 }
 
@@ -328,7 +358,7 @@ fn http_answer(body: &[u8]) -> Result<Answer, String> {
 fn http_address(tracker: &url::Url, a: &Announce) -> url::Url {
     let raw = |bytes: &[u8]| percent_encoding::percent_encode(bytes, percent_encoding::NON_ALPHANUMERIC).to_string();
     let mut query = tracker.query().map(|q| format!("{q}&")).unwrap_or_default();
-    query += &format!("info_hash={}&peer_id={}&port={PORT}&uploaded={}&downloaded={}&left={}&compact=1&numwant=200&key={}", raw(&a.info_hash), raw(&a.peer_id), a.uploaded, a.downloaded, a.left, a.key);
+    query += &format!("info_hash={}&peer_id={}&port={}&uploaded={}&downloaded={}&left={}&compact=1&numwant=200&key={}", raw(&a.info_hash), raw(&a.peer_id), a.port, a.uploaded, a.downloaded, a.left, a.key);
     match a.event {
         Event::None => {}
         Event::Started => query += "&event=started",
@@ -459,7 +489,7 @@ impl DhtNodes {
 /// Ties the DHT's socket to a network with the hook. The library opens that socket and doesn't
 /// hand it out, so it is looked up here by its port.
 #[cfg(unix)]
-fn hook_udp(port: u16, id: &str) -> std::io::Result<()> {
+pub(crate) fn hook_udp(port: u16, id: &str) -> std::io::Result<()> {
     for fd in 0..4096 {
         let (mut kind, mut address) = (0 as libc::c_int, [0u32; 32]);
         let (mut kind_len, mut len) = (4 as libc::socklen_t, 128 as libc::socklen_t);
@@ -681,9 +711,9 @@ impl Shared {
         }
     }
 
-    fn said(&self, info_hash: [u8; 20], peer_id: [u8; 20], event: Event) -> Announce {
+    fn said(&self, info_hash: [u8; 20], peer_id: [u8; 20], event: Event, port: u16) -> Announce {
         let [downloaded, left, uploaded] = [0, 1, 2].map(|i| self.progress[i].load(Ordering::Relaxed));
-        Announce { info_hash, peer_id, downloaded, left, uploaded, event, key: self.key }
+        Announce { info_hash, peer_id, downloaded, left, uploaded, event, key: self.key, port }
     }
 
     /// Announces to one tracker over one network for as long as the search lasts.
@@ -718,7 +748,8 @@ impl Shared {
             } else {
                 Event::None
             };
-            let said = self.said(info_hash, peer_id, event);
+            let port = way.port();
+            let said = self.said(info_hash, peer_id, event, port);
             let answer = tokio::select! {
                 _ = stop.cancelled() => break,
                 answer = announce(way, &tracker, &said) => answer,
@@ -742,6 +773,8 @@ impl Shared {
             tokio::select! {
                 _ = stop.cancelled() => break,
                 Ok(()) = seeding.changed() => {}
+                // Others can come in now, or no longer.
+                _ = way.port_changes(port) => {}
                 _ = tokio::time::sleep(wait) => {}
             }
         }
@@ -750,9 +783,9 @@ impl Shared {
         if joined && way.open() {
             let leave = async {
                 if self.done.load(Ordering::Relaxed) && !completed {
-                    let _ = announce(&way, &tracker, &self.said(info_hash, peer_id, Event::Completed)).await;
+                    let _ = announce(&way, &tracker, &self.said(info_hash, peer_id, Event::Completed, way.port())).await;
                 }
-                let _ = announce(&way, &tracker, &self.said(info_hash, peer_id, Event::Stopped)).await;
+                let _ = announce(&way, &tracker, &self.said(info_hash, peer_id, Event::Stopped, way.port())).await;
             };
             let _ = tokio::time::timeout(Duration::from_secs(5), leave).await;
         }
@@ -763,9 +796,10 @@ impl Shared {
         while !stop.is_cancelled() && !way.route.gone.is_cancelled() {
             if way.open() {
                 if let Ok(node) = self.nodes.on(&way.route).await {
-                    // Nothing is announced there: nobody could connect to us.
-                    let mut peers = node.dht.get_peers(librqbit::dht::Id20::new(info_hash), None);
-                    while way.open() {
+                    // We are only announced there while others can connect to us.
+                    let door = way.door();
+                    let mut peers = node.dht.get_peers(librqbit::dht::Id20::new(info_hash), door);
+                    while way.open() && way.door() == door {
                         tokio::select! {
                             _ = stop.cancelled() => return,
                             peer = peers.next() => match peer {
@@ -865,7 +899,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_tracker_cannot_fill_the_memory_with_peers() {
-        let route = Route { id: "default".into(), address: None, counter: Default::default(), sent: Default::default(), closed: Default::default(), gone: Default::default(), pace: Default::default() };
+        let route = Route { id: "default".into(), address: None, counter: Default::default(), sent: Default::default(), closed: Default::default(), gone: Default::default(), pace: Default::default(), door: Default::default() };
         let way = Way { route, client: reqwest::Client::new() };
         let search = PeerSearch::start(vec![way.clone()], Described { trackers: Vec::new(), private: true }, Default::default()).await.unwrap();
         search.shared.add(&way, (0..200_000u32).map(|i| SocketAddr::new(Ipv4Addr::from(0x0800_0000 + i).into(), 1)));
@@ -890,7 +924,7 @@ mod tests {
         assert_eq!(magnet_with("magnet:?xt=urn:btih:abc&so=0,3-5", "http://x"), "magnet:?xt=urn:btih:abc&so=0,3-5&tr=http%3A%2F%2Fx");
     }
 
-    const SAID: Announce = Announce { info_hash: [0xaa; 20], peer_id: [0xbb; 20], downloaded: 1, left: 2, uploaded: 3, event: Event::Started, key: 9 };
+    const SAID: Announce = Announce { info_hash: [0xaa; 20], peer_id: [0xbb; 20], downloaded: 1, left: 2, uploaded: 3, event: Event::Started, key: 9, port: PORT };
 
     #[test]
     fn udp_packets_follow_bep_15() {
@@ -949,6 +983,11 @@ mod tests {
         let described = describe_file(&file).unwrap();
         assert!(described.private);
         assert_eq!(described.trackers, ["udp://a:1/", "udp://a:1/", "udp://b:2/"]);
+        assert_eq!(name_and_size(&file), Some(("a".to_string(), 1)));
+        let many = |last: &str| format!("d4:infod5:filesld6:lengthi70e4:pathl1:xeed6:lengthi{last}e4:pathl1:yeee4:name4:Filmee");
+        assert_eq!(name_and_size(many("30").as_bytes()), Some(("Film".to_string(), 100)));
+        assert_eq!(name_and_size(many("-5").as_bytes()), None);
+        assert_eq!(name_and_size(b"<html>"), None);
         let ours = file_with(&file, "http://x/").unwrap();
         assert_eq!(ours, [b"d8:announce9:http://x/4:info".as_slice(), info, b"e"].concat());
 
@@ -975,7 +1014,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_private_torrent_gets_no_other_trackers() {
-        let route = Route { id: "default".into(), address: None, counter: Default::default(), sent: Default::default(), closed: Default::default(), gone: Default::default(), pace: Default::default() };
+        let route = Route { id: "default".into(), address: None, counter: Default::default(), sent: Default::default(), closed: Default::default(), gone: Default::default(), pace: Default::default(), door: Default::default() };
         let way = Way { route, client: reqwest::Client::new() };
         let search = |private| PeerSearch::start(vec![way.clone()], Described { trackers: vec!["udp://a:1".into(), "udp://a:1/announce".into(), "wss://b".into()], private }, Default::default());
         assert_eq!(search(true).await.unwrap().shared.extra.len(), 0);

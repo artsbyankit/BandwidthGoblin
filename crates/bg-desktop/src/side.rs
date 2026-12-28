@@ -222,7 +222,7 @@ impl App {
         // A place with a name of its own is named once, in its colour; any other link shows its address.
         let mut plain = format!("Direct link · {host}");
         let rest = match &d.status {
-            _ if d.waiting => fmt::WAITING.to_owned(),
+            _ if fmt::held(d).is_some() => fmt::held(d).unwrap_or_default(),
             Status::Queued => "Queued".to_owned(),
             Status::Starting => fmt::checking(d).unwrap_or("Starting").to_owned(),
             Status::Paused => "Paused".to_owned(),
@@ -498,7 +498,7 @@ impl App {
         }
         y += 26.0;
         let state = match &d.status {
-            _ if d.waiting => fmt::WAITING.to_string(),
+            _ if fmt::held(d).is_some() => fmt::held(d).unwrap_or_default(),
             Status::Downloading => "Downloading".to_string(),
             Status::Starting => fmt::checking(d).unwrap_or("Starting").to_string(),
             Status::Queued => "Waiting its turn".to_string(),
@@ -840,6 +840,7 @@ impl App {
         } else {
             let note = match (&d.status, d.eta_secs) {
                 _ if d.waiting => "Waiting".to_owned(),
+                _ if d.unanswered => "Looking".to_owned(),
                 (Status::Downloading, Some(eta)) => format!("{} left", fmt::duration(eta)),
                 (Status::Downloading, None) => fmt::speed(d.speed),
                 (Status::Starting, _) if fmt::checking(d).is_some() => String::new(),

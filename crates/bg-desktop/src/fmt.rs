@@ -78,6 +78,14 @@ pub fn about(secs: f64) -> String {
 /// What a running download says while no network it may use is connected.
 pub const WAITING: &str = "Waiting for a network";
 
+/// What a torrent says while nobody who answers has it.
+pub const NOBODY: &str = "Nobody is sharing this right now";
+
+/// Why nothing comes of a running download, where that isn't the app's or the server's doing.
+pub fn held(d: &bandwidthgoblin_core::DownloadView) -> Option<String> {
+    if d.waiting { Some(WAITING.to_owned()) } else { d.unanswered.then(|| format!("{NOBODY}. Still looking.")) }
+}
+
 /// What a download says while its name and size are still being asked for; `None` once they are known.
 pub fn checking(d: &DownloadView) -> Option<&'static str> {
     let unknown = d.status == Status::Starting && d.total_bytes.is_none() && d.downloaded_bytes == 0;

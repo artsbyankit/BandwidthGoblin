@@ -93,6 +93,8 @@ pub struct Item {
     /// Running, but no network it may use is there (or all are at their data limit); it
     /// carries on by itself when one is.
     pub waiting: bool,
+    /// A running torrent no one has sent anything for a while, though a network is there.
+    pub unanswered: bool,
 }
 
 impl Item {
@@ -100,6 +102,8 @@ impl Item {
     pub fn status_word(&self) -> &'static str {
         match &self.status {
             _ if self.waiting && self.status.active() => "Waiting for a network",
+            // (Words the desktop uses too: a torrent no one shares looks like a broken app otherwise.)
+            St::Downloading | St::Starting if self.unanswered => "Nobody is sharing this right now. Still looking.",
             St::Queued => "Queued",
             St::Starting => "Starting",
             St::Downloading => "Downloading",
@@ -111,6 +115,8 @@ impl Item {
 
     pub fn fraction(&self) -> f32 {
         match self.total {
+            // Never full before it is Done (checking or renaming at the end still counts as not done).
+            Some(t) if t > 0 && self.status != St::Done => (self.done as f64 / t as f64).clamp(0.0, 0.9999) as f32,
             Some(t) if t > 0 => (self.done as f64 / t as f64).clamp(0.0, 1.0) as f32,
             _ if self.status == St::Done => 1.0,
             _ => 0.0,
@@ -304,6 +310,13 @@ pub trait Host {
     /// The clipboard's text, read only while the app is in front (Android 10+ allows nothing else).
     fn read_clipboard(&mut self) -> Option<String>;
     fn write_clipboard(&mut self, text: &str);
+    /// The last shared link came from a web page or a link another app opened (not the Share
+    /// button): it always opens the sheet for a look, whatever the setting says.
+    fn shared_must_ask(&mut self) -> bool {
+        false
+    }
+    /// Whether mobile data is switched on for downloads (the phone keeps it usable only then).
+    fn set_mobile_wanted(&mut self, _on: bool) {}
     /// Text another app shared to this one (a link, or a message with links in it), once.
     fn take_shared(&mut self) -> Option<String> {
         None
@@ -349,6 +362,23 @@ pub trait Host {
     fn ask_notifications(&mut self) {}
     /// Opens a web page in the phone's browser.
     fn open_url(&mut self, _url: &str) {}
+    /// Storage permission, where the phone needs one to save (Android 8 and 9): Some(given).
+    fn storage_allowed(&mut self) -> Option<bool> {
+        None
+    }
+    fn ask_storage(&mut self) {}
+    /// Android's own settings page for a permission ("notifications", "battery", "storage"),
+    /// where the user can change or take it back.
+    fn open_permission_settings(&mut self, _which: &str) {}
+    /// Gives a picked folder's access back (then downloads go to the default folder); false if
+    /// that didn't work.
+    fn release_folder(&mut self, _tree: &str) -> bool {
+        false
+    }
+    /// A finished download still waits to be moved into this picked folder.
+    fn folder_in_use(&mut self, _tree: &str) -> bool {
+        false
+    }
     /// Opens the phone's folder picker (the app gets access to that one folder only).
     fn pick_folder(&mut self) {}
     /// A folder just picked there, once (a value for the folder setting).
@@ -357,6 +387,10 @@ pub trait Host {
     }
     /// A download was added to go to `folder` (a picked folder is filled when it finishes).
     fn download_added(&mut self, _id: Id, _folder: &str) {}
+    /// The name of the picked folder a finished download was moved into, if it was.
+    fn moved_to(&mut self, _id: Id) -> Option<String> {
+        None
+    }
     /// The share sheet for a download: its saved file once done, its link before.
     fn share_item(&mut self, item: &Item) {
         if item.status == St::Done && !item.folder.is_empty() {
@@ -404,3 +438,24 @@ pub fn is_video(name: &str) -> bool {
 
 /// The folder entry that opens the phone's folder picker instead of being a folder.
 pub const PICK_FOLDER: &str = "pick:";
+
+#[cfg(test)]
+mod fraction_tests {
+    use super::*;
+
+    #[test]
+    fn never_full_before_done() {
+        let mut it = Item { id: 1, name: "x".into(), kind: Kind::Direct, status: St::Downloading, total: Some(100_000_000), done: 99_999_999, speed: 0.0, eta: None, by_network: vec![], folder: String::new(), networks: None, waiting: false, unanswered: false, url: String::new() };
+        assert!(it.fraction() < 1.0);
+        assert_eq!(crate::fmt::percent(it.fraction()), "99%");
+        it.done = 100_000_000;
+        assert_eq!(crate::fmt::percent(it.fraction()), "99%", "all bytes in, but not Done yet");
+        it.status = St::Done;
+        assert_eq!(crate::fmt::percent(it.fraction()), "100%");
+    }
+}
+
+/// A folder setting that is a folder picked with the phone's picker (a content:// tree).
+pub fn is_picked_folder(folder: &str) -> bool {
+    folder.starts_with("content://")
+}
