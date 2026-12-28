@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Send to BandwidthGoblin",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Hands links and downloads to the BandwidthGoblin app on your device. No servers, no analytics, no tracking.",
   "icons": { "48": "icons/icon.svg", "96": "icons/icon.svg" },
   "browser_specific_settings": {
