@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send to BandwidthGoblin</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <p class="label">This page</p>
+    <p id="link" class="link">…</p>
+    <button id="send" class="primary" disabled>Send to BandwidthGoblin</button>
+
+    <section id="site" class="card" hidden>
+      <label class="row">
+        <span>
+          <span class="title">Catch downloads on <b id="host"></b></span>
+          <span class="hint">File links you tap here go to the BandwidthGoblin app instead of Firefox.</span>
+        </span>
+        <input id="catch" type="checkbox" role="switch">
+      </label>
+    </section>
+
+    <p id="note" class="hint"></p>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>
