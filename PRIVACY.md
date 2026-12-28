@@ -31,7 +31,7 @@ It doesn't look for updates and sends no crash reports.
 
 ## What the Android app may do
 
-It asks for the internet, for seeing which networks are there, for notifications, and for staying awake while something downloads. It may ask once to run without battery limits, so a long download isn't stopped; you can say no. It doesn't ask for your location, contacts, camera, microphone or photos. Uninstalling it deletes its list and settings; finished downloads stay.
+It asks for the internet, for seeing which networks are there and using mobile data beside Wi-Fi, for notifications, and for staying awake while something downloads. It may ask once to run without battery limits, so a long download isn't stopped; you can say no. It doesn't ask for your location, contacts, camera, microphone or photos. Uninstalling it deletes its list and settings; finished downloads stay.
 
 ## The clipboard
 

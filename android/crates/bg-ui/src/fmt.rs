@@ -57,6 +57,12 @@ pub fn speed(bytes_per_sec: f64) -> String {
 /// A folder as people know it: its last two parts ("Download/BandwidthGoblin"), not the
 /// system's whole path ("/storage/emulated/0/Download/BandwidthGoblin").
 pub fn folder(path: &str) -> String {
+    // A folder picked with the phone's picker: its name from the tree uri.
+    if let Some(id) = path.strip_prefix("content://").and_then(|r| r.rsplit("/tree/").next()) {
+        let id = id.replace("%3A", ":").replace("%3a", ":").replace("%2F", "/").replace("%2f", "/").replace("%20", " ");
+        let name = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
+        return if name.is_empty() { "Phone storage".to_owned() } else { name.to_owned() };
+    }
     let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
     match parts.len() {
         0 => path.to_owned(),

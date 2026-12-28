@@ -6,6 +6,9 @@
 use bandwidthgoblin_core::{EngineConfig, NetworkKind};
 /// For the phone's own threads that hold the shared engine (see `CoreBackend::engine`).
 pub use bandwidthgoblin_core::{torrent_file_link, Engine, Status};
+/// Ties each of the engine's sockets to its network (Android: android_setsocknetwork).
+#[cfg(unix)]
+pub use bandwidthgoblin_core::net::set_socket_hook;
 use bg_ui::model::{Backend, Found, Id, Item, Kind, NetInfo, NetKind, PlatformNet, Preview, St};
 use bg_ui::prefs::Prefs;
 use std::collections::HashMap;
@@ -310,7 +313,9 @@ impl Backend for CoreBackend {
         self.engine.set_video_prefs(video_prefs(p));
         self.engine.set_seeding(p.seeding);
         // An empty folder setting is the default one (Reset to defaults puts it back).
-        let dir = if p.folder.is_empty() { self.default_dir.clone() } else { PathBuf::from(&p.folder) };
+        // A folder picked with the phone's picker is a content:// tree, not a path: the engine
+        // downloads into the default folder and the phone moves the file there when done.
+        let dir = if p.folder.is_empty() || p.folder.contains("://") || p.folder == bg_ui::model::PICK_FOLDER { self.default_dir.clone() } else { PathBuf::from(&p.folder) };
         if dir != self.engine.download_dir() {
             self.engine.set_download_dir(dir);
         }

@@ -4,14 +4,29 @@ use bg_ui::{App, Platform};
 use winit::platform::android::activity::AndroidApp;
 
 pub(crate) mod files;
+mod mover;
+
+/// Saving into a folder picked with Android's folder picker (mover.rs). Off until the move into
+/// the folder has been tested on a phone; Downloads works without it.
+const FOLDER_PICKER: bool = false;
 mod service;
 
 #[no_mangle]
 fn android_main(app: AndroidApp) {
     // Release builds log only warnings and errors, and nothing the app logs names a link or a file.
-    let level = if cfg!(debug_assertions) { log::LevelFilter::Info } else { log::LevelFilter::Warn };
+    // A test build can ask for more at build time (BG_LOG=info or debug); releases never set it.
+    let level = match option_env!("BG_LOG") {
+        Some("debug") => log::LevelFilter::Debug,
+        Some("info") => log::LevelFilter::Info,
+        _ if cfg!(debug_assertions) => log::LevelFilter::Info,
+        _ => log::LevelFilter::Warn,
+    };
     android_logger::init_once(android_logger::Config::default().with_max_level(level).with_tag("BandwidthGoblin"));
     log::info!("starting");
+    // Test builds: can this app tie a socket to a network's interface (SO_BINDTODEVICE)?
+    if option_env!("BG_LOG").is_some() {
+        probe_binding();
+    }
     // The download service's methods are bound before anything can start it.
     let list = app.internal_data_path().map(|d| d.join("engine").join("engine.json"));
     if with_env(&app, |env, activity| service::init(env, activity, list.clone())).is_none() {
@@ -33,6 +48,8 @@ fn android_main(app: AndroidApp) {
             reduce_motion: None,
             font_scale: None,
             read_at: 0.0,
+            cleaned_at: f64::NEG_INFINITY,
+            probed: false,
             last_frame: 0.0,
             bars: None,
             bars_dark: None,
@@ -44,13 +61,17 @@ fn android_main(app: AndroidApp) {
     }
     // Only one event loop can ever run in a process: once the window is gone for good
     // (Back), the process ends, so the next launch starts afresh instead of a blank screen.
-    std::process::exit(0);
+    service::exit_now();
 }
 
 /// The real engine: its list and saved progress in the app's own storage, downloads in
 /// the phone's Download/BandwidthGoblin. Should it fail to start, the stand-in keeps the
 /// screens usable and the log says why.
 fn engine(app: &AndroidApp, host: &AndroidHost) -> Box<dyn Backend> {
+    // Every socket the engine opens for a network is tied to it the Android way (apps may not
+    // bind to an interface). The handles are read first, so the very first connections find them.
+    let _ = networks(app);
+    bg_engine::set_socket_hook(tag_socket);
     let data = app.internal_data_path().unwrap_or_else(|| std::path::PathBuf::from("/data/local/tmp")).join("engine");
     let downloads = host
         .folders()
@@ -97,6 +118,10 @@ struct Shell {
     reduce_motion: Option<bool>,
     font_scale: Option<f32>,
     read_at: f64,
+    /// When the copies of opened .torrent files were last tidied.
+    cleaned_at: f64,
+    /// The test build's network check has run.
+    probed: bool,
     /// When the last frame was drawn: a long gap means the app was hidden and is back.
     last_frame: f64,
     /// The status bar, navigation bar and camera cutout, in pixels (left, top, right,
@@ -133,6 +158,29 @@ impl eframe::App for Shell {
             // Which networks reach the internet, as Android sees them (not the carrier's
             // calling channel), named as the phone names them.
             self.backend.set_platform_networks(networks(&self.app));
+            // Test builds: once, try tying a socket to each network the Android way.
+            if option_env!("BG_LOG").is_some() && !self.probed {
+                self.probed = true;
+                probe_tagging();
+            }
+        }
+        // Copies of opened or picked .torrent files: kept while a download still needs one
+        // (the engine reads it when the torrent starts), removed once none does.
+        // Finished downloads bound for a picked folder: moved there (cheap when none wait).
+        if t - self.read_at < 0.05 {
+            if let Some(engine) = service::engine() {
+                with_env(&self.app, |env, activity| {
+                    mover::run(env, activity, &engine);
+                    Some(())
+                });
+            }
+        }
+        if t - self.cleaned_at > 60.0 {
+            self.cleaned_at = t;
+            let wanted: Vec<String> = self.backend.items().into_iter().filter(|i| i.status != bg_ui::model::St::Done).map(|i| i.url).collect();
+            if let Some(dir) = with_env(&self.app, |env, activity| files::opened_dir(env, activity)) {
+                files::tidy_opened(&dir, &wanted);
+            }
         }
         let reduce_motion = self.reduce_motion.unwrap_or(false);
         // The phone's text size: everything grows with it, but never below a 320-pt-wide
@@ -229,6 +277,8 @@ struct AndroidHost {
     asked_from_settings: bool,
     /// Whether KetChi is installed, and when that was last looked up (looked up again every 5 s).
     ketchi: Option<(std::time::Instant, bool)>,
+    /// The folders picked with the phone's picker that the app can still write to (None: ask again).
+    picked: std::sync::Mutex<Option<Vec<(String, String)>>>,
     /// Downloads going at the last frame (MAX before the first).
     last_active: usize,
 }
@@ -263,7 +313,7 @@ impl Asked {
 impl AndroidHost {
     fn new(app: AndroidApp) -> Self {
         let asked = Asked::load(&app);
-        AndroidHost { app, folders: Default::default(), shared_at: None, notice: None, asked, extension_seen: false, asked_from_settings: false, ketchi: None, last_active: usize::MAX }
+        AndroidHost { app, folders: Default::default(), shared_at: None, notice: None, asked, extension_seen: false, asked_from_settings: false, ketchi: None, last_active: usize::MAX, picked: Default::default() }
     }
 
     /// The saved file (or a torrent's folder) of a download.
@@ -345,6 +395,48 @@ impl Host for AndroidHost {
         self.extension_seen
     }
 
+    fn pick_folder(&mut self) {
+        use jni::objects::JValue;
+        let shown = with_env(&self.app, |env, activity| {
+            let action = env.new_string("android.intent.action.OPEN_DOCUMENT_TREE").ok()?;
+            let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).ok()?;
+            // Read, write, keep the access, and let the picker offer any folder below the one chosen.
+            env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(0x1 | 0x2 | 0x40 | 0x80)]).ok()?;
+            env.call_method(activity, "startActivityForResult", "(Landroid/content/Intent;I)V", &[JValue::Object(&intent), JValue::Int(service::PICK_FOLDER)]).ok()?;
+            Some(())
+        });
+        if shown.is_none() {
+            self.notice = Some("No folder picker on this phone".to_owned());
+        }
+    }
+
+    fn take_picked_folder(&mut self) -> Option<String> {
+        let picked = service::PICKED_FOLDER.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if picked.is_some() {
+            // The folder list now has it.
+            *self.picked.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        picked
+    }
+
+    fn download_added(&mut self, id: u64, folder: &str) {
+        if mover::is_tree(folder) {
+            mover::expect(id, folder);
+        }
+    }
+
+    fn share_item(&mut self, item: &bg_ui::model::Item) {
+        if let Some((doc, _)) = mover::moved(item.id) {
+            self.notice = with_env(&self.app, |env, activity| Some(files::share_doc(env, activity, &doc, &item.name))).flatten();
+            return;
+        }
+        if item.status == bg_ui::model::St::Done && !item.folder.is_empty() {
+            self.share(&format!("{}/{}", item.folder.trim_end_matches('/'), item.name));
+        } else {
+            self.share(&item.url);
+        }
+    }
+
     fn can_pick_torrent(&self) -> bool {
         true
     }
@@ -416,8 +508,18 @@ impl Host for AndroidHost {
     /// The phone's shared folders. Since Android 11 an app may create its own files in
     /// these by path (Download takes any file; Movies, Music and Documents their own kinds).
     fn folders(&self) -> Vec<(String, String)> {
-        // Asked of the phone once (it is called while the sheet or Settings show).
-        self.folders.get_or_init(|| shared_folders(&self.app)).clone()
+        // Asked of the phone once (it is called while the sheet or Settings show); the picked
+        // folders again after one is picked.
+        let mut out = self.folders.get_or_init(|| shared_folders(&self.app)).clone();
+        let mut picked = self.picked.lock().unwrap_or_else(|e| e.into_inner());
+        if picked.is_none() {
+            *picked = Some(with_env(&self.app, |env, activity| Some(mover::picked_folders(env, activity))).unwrap_or_default());
+        }
+        if FOLDER_PICKER {
+            out.extend(picked.clone().unwrap_or_default());
+            out.push(("Choose a folder…".to_owned(), bg_ui::model::PICK_FOLDER.to_owned()));
+        }
+        out
     }
 
     /// The share sheet: for the path of a saved file, the file itself; otherwise the text (a link).
@@ -431,6 +533,10 @@ impl Host for AndroidHost {
     }
 
     fn open(&mut self, item: &bg_ui::model::Item) {
+        if let Some((doc, _)) = mover::moved(item.id) {
+            self.notice = with_env(&self.app, |env, activity| Some(files::open_doc(env, activity, &doc, &item.name))).flatten();
+            return;
+        }
         let file = Self::file_of(item);
         self.notice = with_env(&self.app, |env, activity| Some(files::open(env, activity, &file))).flatten();
     }
@@ -447,11 +553,19 @@ impl Host for AndroidHost {
     }
 
     fn watch_in_ketchi(&mut self, item: &bg_ui::model::Item) {
+        if let Some((doc, _)) = mover::moved(item.id) {
+            self.notice = with_env(&self.app, |env, activity| Some(files::watch_doc_in_ketchi(env, activity, &doc))).flatten();
+            return;
+        }
         let file = Self::file_of(item);
         self.notice = with_env(&self.app, |env, activity| Some(files::watch_in_ketchi(env, activity, &file))).flatten();
     }
 
     fn show_in_folder(&mut self, item: &bg_ui::model::Item) {
+        if let Some((_, tree)) = mover::moved(item.id) {
+            self.notice = with_env(&self.app, |env, activity| Some(files::show_tree(env, activity, &tree))).flatten();
+            return;
+        }
         let file = Self::file_of(item);
         let dir = if file.is_dir() { file } else { std::path::PathBuf::from(&item.folder) };
         self.notice = with_env(&self.app, |env, activity| Some(files::show_folder(env, activity, &dir))).flatten();
@@ -500,6 +614,8 @@ impl Host for AndroidHost {
 
     fn running(&mut self, active: usize, speed: f64, notify: bool, background: bool) {
         service::running(active, speed, notify, background);
+        // Mobile data next to Wi-Fi: asked for while something downloads, given back after.
+        service::want_cellular(active > 0);
         // The last download just ended (or the app just started with none going): let other apps see the files.
         if active == 0 && self.last_active != 0 {
             with_env(&self.app, |env, activity| {
@@ -629,7 +745,10 @@ fn shared_folders(app: &AndroidApp) -> Vec<(String, String)> {
             }
         }
         let mut out = Vec::new();
-        for (label, dir) in names {
+        // Android 11 and later let the app write by path only in Download; other folders come
+        // from the phone's folder picker ("Choose a folder…").
+        let names: &[(&str, &str)] = if sdk >= 30 { &names[..1] } else { &names };
+        for &(label, dir) in names {
             let d = env.new_string(dir).ok()?;
             let file = if sdk == 29 {
                 env.call_method(activity, "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;", &[JValue::Object(&d)]).ok()?.l().ok()?
@@ -792,6 +911,7 @@ fn networks(app: &AndroidApp) -> Option<Vec<bg_ui::model::PlatformNet>> {
         let cm = env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)]).ok()?.l().ok()?;
         let all: JObjectArray = env.call_method(&cm, "getAllNetworks", "()[Landroid/net/Network;", &[]).ok()?.l().ok()?.into();
         let mut out = Vec::new();
+        let mut handles = Vec::new();
         for i in 0..env.get_array_length(&all).ok()? {
             let net = env.get_object_array_element(&all, i).ok()?;
             let caps = env.call_method(&cm, "getNetworkCapabilities", "(Landroid/net/Network;)Landroid/net/NetworkCapabilities;", &[JValue::Object(&net)]).ok()?.l().ok()?;
@@ -824,8 +944,14 @@ fn networks(app: &AndroidApp) -> Option<Vec<bg_ui::model::PlatformNet>> {
             }
             let iface: String = env.get_string(&JString::from(iface)).ok()?.into();
             let base = iface.strip_prefix("v4-").unwrap_or(&iface).to_owned();
+            // The network's handle, for tying a socket to it (android_setsocknetwork).
+            if let Some(handle) = env.call_method(&net, "getNetworkHandle", "()J", &[]).ok().and_then(|v| v.j().ok()) {
+                handles.push((base.clone(), handle as u64));
+                handles.push((format!("v4-{base}"), handle as u64));
+            }
             out.push(PlatformNet { label: label.to_owned(), kind, interfaces: vec![format!("v4-{base}"), base] });
         }
+        *NET_HANDLES.lock().unwrap_or_else(|e| e.into_inner()) = handles;
         Some(out)
     })
 }
@@ -866,4 +992,68 @@ fn animations_off(app: &AndroidApp) -> Option<bool> {
         env.call_static_method("android/provider/Settings$Global", "getFloat", "(Landroid/content/ContentResolver;Ljava/lang/String;F)F", &[JValue::Object(&resolver), JValue::Object(&key), JValue::Float(1.0)]).ok()?.f().ok()
     })?;
     Some(scale == 0.0)
+}
+
+/// Logs whether a socket may be tied to each interface (test builds only).
+fn probe_binding() {
+    use std::os::fd::AsRawFd;
+    let mut names: Vec<String> = std::fs::read_dir("/sys/class/net").map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    for n in ["wlan0", "rmnet0", "rmnet1", "rmnet2", "v4-rmnet1", "v4-rmnet2"] {
+        if !names.iter().any(|x| x == n) {
+            names.push(n.to_owned());
+        }
+    }
+    for name in names {
+        let Ok(socket) = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)) else { continue };
+        // SAFETY: the socket is open and the name is name.len() bytes long.
+        let done = unsafe { libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_BINDTODEVICE, name.as_ptr().cast(), name.len() as libc::socklen_t) };
+        let err = if done == 0 { "ok".to_owned() } else { std::io::Error::last_os_error().to_string() };
+        log::warn!("bind-to-device {name}: {err}");
+    }
+}
+
+/// Each network's Android handle, by interface name (read with the networks every few seconds).
+static NET_HANDLES: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Ties a socket to the network that owns `iface`, the way Android allows an app to
+/// (SO_BINDTODEVICE is refused): android_setsocknetwork marks the socket with the network, so
+/// Android's routing sends it out that way. For the engine's socket hook (bg-core), once it has one.
+pub fn tag_socket(fd: std::os::fd::RawFd, iface: &str) -> std::io::Result<()> {
+    #[link(name = "android")]
+    extern "C" {
+        fn android_setsocknetwork(network: u64, fd: std::os::raw::c_int) -> std::os::raw::c_int;
+    }
+    let handle = NET_HANDLES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(name, _)| name == iface).map(|(_, h)| *h);
+    let Some(handle) = handle else {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("no Android network for {iface}")));
+    };
+    // SAFETY: plain call with a socket the caller owns.
+    if unsafe { android_setsocknetwork(handle, fd) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Test builds: ties a UDP socket to each network with android_setsocknetwork, "connects" it to a
+/// public address (no packet is sent) and logs the source address Android picked: a mobile
+/// address for the mobile network means the tag works.
+fn probe_tagging() {
+    use std::os::fd::AsRawFd;
+    let nets = NET_HANDLES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for (iface, _) in nets {
+        for target in ["1.1.1.1:53", "[2606:4700:4700::1111]:53"] {
+            let any = if target.starts_with('[') { "[::]:0" } else { "0.0.0.0:0" };
+            let Ok(socket) = std::net::UdpSocket::bind(any) else { continue };
+            let tagged = tag_socket(socket.as_raw_fd(), &iface);
+            let result = match tagged {
+                Ok(()) => match socket.connect(target) {
+                    Ok(()) => socket.local_addr().map(|a| a.ip().to_string()).unwrap_or_else(|e| e.to_string()),
+                    Err(e) => format!("connect: {e}"),
+                },
+                Err(e) => format!("tag: {e}"),
+            };
+            log::warn!("tag {iface} -> {target}: {result}");
+        }
+    }
 }

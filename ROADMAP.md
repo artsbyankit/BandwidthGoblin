@@ -59,7 +59,7 @@ Things already seen or strongly suspected.
 
 **Torrents**
 
-- **2.5 File names Windows can't have (M).** A torrent with `:`, `?` or `"` in a name fails there. Such letters need replacing on disk while the torrent keeps its own names inside.
+- **2.5 File names Windows can't have.** Built, and tested on a Mac under Windows' rules; not yet on Windows itself.
 - **2.6 Sharing that reaches people (M).** Nothing listens for incoming connections, so sharing only works with people the app can reach first. Listen on each network, ask the router for a port if the user agrees, and show whether it is reachable.
 - **2.7 Trackers that redirect (S).** A tracker's address is checked once; a redirect to an address inside the home network should be refused as well.
 - **2.8 Carry on sharing after a restart (S)**, up to the same limit.
@@ -71,12 +71,12 @@ Things already seen or strongly suspected.
 
 **Speed and weight**
 
-- **2.11 Idle should be idle (M).** With 300 finished downloads the window uses about 10% of one processor core while nothing happens. Find the cause (the moving glow is the first suspect), stop drawing when the window is hidden or untouched, and draw only the rows in view. Aim: under 2%.
+- **2.11 Idle should be idle (M).** *Partly done:* on a Mac it went from about 14% of one processor core to 6 to 10% with the window in front, and 2 to 3% while another app is. The sleeping cat had kept it drawing at full speed. Left: what each frame of a full list costs. Aim: under 2%.
 - **2.12 A day-long run (S).** Memory rose from 97 to 132 MB in 85 seconds and then levelled off. Run for 24 hours with a steady queue to be sure it isn't a leak.
 
 **Files**
 
-- **2.13 A page saved in place of a file (S).** When a video page can't be read at all, its web page can still end up saved as the download. It should fail with a message.
+- **2.13 A page saved in place of a file.** Done: a page of a video or social site that can't be read now fails with the reason.
 
 ## Step 3: playlists, and video sites that hold up (2.2)
 

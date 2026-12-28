@@ -1,5 +1,29 @@
 # What changed
 
+## 2.1.2
+
+Wi-Fi and mobile data together on Android, and fixes for every system. Your list and settings are kept.
+
+### Fixed
+
+- **Android: Wi-Fi and mobile data are now really used together.** In 2.1.0 and 2.1.1 the app showed both,
+  but Android sent everything over Wi-Fi. Downloads, videos and torrents now use both at once.
+- A link's title and picture no longer stay away when one of the networks doesn't answer: the next one
+  is asked, and mobile data last.
+- When a video site or a social site turns the app away, the download now says so. Before, the site's
+  web page could be saved in the video's place.
+- Windows: a torrent whose files have names Windows can't have (with `:`, `?` or `"`, say) no longer
+  fails. Those characters become `_` on the disk; the torrent stays the same.
+- Android: the app could freeze, or crash, when it was closed.
+- Android: the list of folders offered some that newer phones don't let it save to. Only those that work are left.
+- Android: the app's own copies of opened `.torrent` files are taken away once they aren't needed.
+
+### Better
+
+- With nothing to do the app on the computer takes about half the processor time it did, and only about a
+  sixth of it while you work in another app. (The sleeping cat kept the whole window drawing at full speed.)
+- Android: Reels, Shorts and TikTok links show an upright picture with the name beside it; a download's page uses two columns when the phone is sideways; "Video quality" is faded while "Sound only" is on.
+
 ## 2.1.1
 
 Torrent files on Android. The computer versions are the same as 2.1.0. Your list and settings are kept.

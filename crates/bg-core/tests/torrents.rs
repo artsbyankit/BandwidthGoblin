@@ -63,6 +63,11 @@ struct Swarm {
 }
 
 fn swarm() -> Swarm {
+    swarm_of("film.bin", &["film.bin"])
+}
+
+/// `top`: the file, or the folder of the files, that the torrent is made of.
+fn swarm_of(top: &str, files: &[&str]) -> Swarm {
     let dir = tempfile::tempdir().unwrap();
     let at = |name: &str| {
         let path = dir.path().join(name);
@@ -70,10 +75,15 @@ fn swarm() -> Swarm {
         path
     };
     let data: Vec<u8> = (0..SIZE as u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
-    std::fs::write(at("has").join("film.bin"), &data).unwrap();
+    at("has");
+    for file in files {
+        let path = dir.path().join("has").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &data).unwrap();
+    }
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let (has, wants, file) = runtime.block_on(async {
-        let made = librqbit::create_torrent(&dir.path().join("has/film.bin"), CreateTorrentOptions { piece_length: Some(65536), ..Default::default() }, &librqbit::spawn_utils::BlockingSpawner::new(2)).await.unwrap();
+        let made = librqbit::create_torrent(&dir.path().join("has").join(top), CreateTorrentOptions { piece_length: Some(65536), ..Default::default() }, &librqbit::spawn_utils::BlockingSpawner::new(2)).await.unwrap();
         let file = made.as_bytes().unwrap().to_vec();
         (peer(&at("has"), &file).await, peer(&at("wants"), &file).await, file)
     });
@@ -116,6 +126,36 @@ fn the_same_torrent_twice_does_not_stop_the_first() {
     std::thread::sleep(Duration::from_millis(800));
     engine.set_speed_limit(None);
     until("the first", || engine.download(first).unwrap().status == Status::Completed);
+}
+
+/// Names no Windows disk can have are changed on the disk only; it stops and goes on with them, and
+/// removing it takes them all away. (Here as if on Windows: there the other peer couldn't have them.)
+#[test]
+#[cfg(not(windows))]
+fn a_torrent_with_names_windows_cannot_have_arrives() {
+    // Safety: the names in the other tests here are the same under both rules.
+    unsafe { std::env::set_var("BG_WINDOWS_NAMES", "1") };
+    let swarm = swarm_of("Show: one?", &["Show: one?/Part 1: \"Yes\".mkv", "Show: one?/Part 1? \"Yes\".mkv", "Show: one?/Subs /aux.srt", "Show: one?/plain, é.txt"]);
+    let engine = engine(swarm.dir.path());
+    engine.set_speed_limit(Some(2_000_000));
+    let id = engine.add(&swarm.link).unwrap();
+    until("some of it", || engine.download(id).unwrap().downloaded_bytes > SIZE as u64 / 2);
+    engine.pause(id);
+    until("the pause", || engine.download(id).unwrap().status == Status::Paused);
+    engine.set_speed_limit(None);
+    engine.resume(id);
+    until("the download", || engine.download(id).unwrap().status == Status::Completed);
+    let view = engine.download(id).unwrap();
+    assert_eq!(view.path, swarm.dir.path().join("got/Show_ one_"));
+    let mut names: Vec<String> = view.files.iter().map(|f| f.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["Part 1_ _Yes_ (2).mkv", "Part 1_ _Yes_.mkv", "Subs/_aux.srt", "plain, é.txt"]);
+    for name in &names {
+        assert!(std::fs::read(view.path.join(name)).unwrap() == swarm.data, "{name}");
+    }
+    engine.remove(id, true);
+    until("it to be gone", || !view.path.exists());
+    assert_eq!(std::fs::read_dir(swarm.dir.path().join("got")).unwrap().count(), 0);
 }
 
 #[test]

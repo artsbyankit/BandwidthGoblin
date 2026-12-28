@@ -248,6 +248,10 @@ pub fn playlist_part(answer: &Value) -> (Vec<(String, String)>, Option<String>) 
 pub fn other_video_site(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else { return false };
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    // (BG_VIDEO_SITE, for tests: the address of a server that stands in for one.)
+    if crate::net::dev_text("BG_VIDEO_SITE").is_some_and(|site| site == format!("{host}:{}", parsed.port().unwrap_or(0))) {
+        return true;
+    }
     let host = host.trim_start_matches("www.").trim_start_matches("m.");
     matches!(host, "youtube.com" | "youtu.be" | "music.youtube.com" | "vimeo.com" | "twitch.tv" | "tiktok.com" | "dailymotion.com")
 }

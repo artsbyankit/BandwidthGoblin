@@ -109,6 +109,23 @@ fn classes() -> Vec<Class> {
                     }),
                 },
                 native(&main, "activityResult", "V", &["I", "I", intent]),
+                // Closing for good (swiped away): the Rust side may end the process first, as the
+                // screen's loop never answers Android's wait for it (a "not responding" freeze).
+                Def {
+                    method: mref(&main, "onDestroy", "V", &[]),
+                    access: ACC_PUBLIC,
+                    code: Some(Code {
+                        registers: 1,
+                        ins: 1,
+                        outs: 1,
+                        insns: vec![
+                            Insn::Invoke { op: 0x6e, method: mref(&main, "destroying", "V", &[]), regs: vec![0] },
+                            Insn::Invoke { op: 0x6f, method: mref(native_activity, "onDestroy", "V", &[]), regs: vec![0] },
+                            Insn::ReturnVoid,
+                        ],
+                    }),
+                },
+                native(&main, "destroying", "V", &[]),
             ],
         },
         Class {

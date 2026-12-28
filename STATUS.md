@@ -1,6 +1,6 @@
 # What works, and what is in progress
 
-As of version 2.1.1. "Works" means it was run for real on a Mac, not only in the automatic tests. Android has its own table at the end.
+As of version 2.1.2. "Works" means it was run for real on a Mac, not only in the automatic tests. Android has its own table at the end.
 
 What comes next is in the [plan](ROADMAP.md).
 
@@ -72,7 +72,7 @@ If you try something marked 🟡, please [say how it went](https://github.com/ar
 | Android | | |
 | --- | --- | --- |
 | Direct links, YouTube, torrents | ✅ | torrents aren't shared on after they finish |
-| Wi-Fi and mobile data on one download, a data limit for each | ✅ | |
+| Wi-Fi and mobile data on one download, a data limit for each | ✅ | together since 2.1.2; before, all of it went over Wi-Fi |
 | Downloads with the screen off; waiting for the internet and going on | ✅ | |
 | Links shared from other apps, magnet links, notifications | ✅ | |
 | Opening a `.torrent` file from Files, or picking one in the app | ✅ | from a chat app or a browser not tried |

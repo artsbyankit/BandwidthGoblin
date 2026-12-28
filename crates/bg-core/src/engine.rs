@@ -848,10 +848,16 @@ impl Engine {
         if let Some(known) = previews.get(url) {
             return known.clone();
         }
-        let network = networks_in_use(&self.inner).ok().and_then(|all| all.into_iter().find(|n| !n.over.load(Ordering::Relaxed)));
+        let mut networks = networks_in_use(&self.inner).unwrap_or_default();
+        networks.retain(|n| !n.over.load(Ordering::Relaxed));
         // (Not kept: there may be a network the next time.)
-        let Some(network) = network else { return Preview::Nothing };
-        let way = lock(&self.inner.state).networks.iter().find(|n| n.id == network.id).cloned();
+        if networks.is_empty() {
+            return Preview::Nothing;
+        }
+        let known = lock(&self.inner.state).networks.clone();
+        let mut ways: Vec<_> = networks.into_iter().map(|n| (known.iter().find(|k| k.id == n.id).cloned(), n)).collect();
+        // Not first one that is known not to answer, nor what may be mobile data.
+        ways.sort_by_key(|(way, n)| (n.stuck.load(Ordering::Relaxed), way.as_ref().is_some_and(|w| !matches!(w.kind, crate::net::NetworkKind::Wifi | crate::net::NetworkKind::Ethernet))));
         // Each holds a small picture: with many of them, the old ones go.
         if previews.len() > 32 {
             previews.retain(|_, p| matches!(p, Preview::Looking));
@@ -859,10 +865,15 @@ impl Engine {
         previews.insert(url.to_owned(), Preview::Looking);
         let (inner, url) = (self.inner.clone(), url.to_owned());
         self.inner.handle.spawn(async move {
+            let looks = ways.iter().map(|(way, network)| async {
+                tokio::select! {
+                    _ = network.stop.cancelled() => None,
+                    found = crate::preview::look(way.as_ref(), &url, &network.sent) => found,
+                }
+            });
             let found = tokio::select! {
                 _ = inner.shutdown.cancelled() => return,
-                _ = network.stop.cancelled() => None,
-                found = crate::preview::look(way.as_ref(), &url, &network.sent) => found,
+                found = crate::preview::first_found(looks) => found,
             };
             lock(&inner.previews).insert(url, found.map_or(Preview::Nothing, |found| Preview::Found(Arc::new(found))));
             wake(&inner);
@@ -1647,7 +1658,7 @@ async fn engine_ticker(inner: Arc<Inner>) {
 fn net_key(network: &Network) -> String {
     // Bound to the device, IPv6 connections survive the addresses being changed now and then
     // for privacy; that is not a reason to start them all again.
-    if network.address.is_ipv6() && crate::net::DEVICE_BINDING && crate::net::may_bind(&network.id) { format!("{}@v6", network.id) } else { format!("{}@{}", network.id, network.address) }
+    if network.address.is_ipv6() && crate::net::binds(&network.id) { format!("{}@v6", network.id) } else { format!("{}@{}", network.id, network.address) }
 }
 
 /// Takes in what is connected now. Returns whether that is anything new.
@@ -2298,7 +2309,14 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
                                 return Err(UNREAD_SITE.to_string());
                             }
                         }
-                        // A page that can't be read is saved as any link is.
+                        // A video or social site's page that couldn't be read is not what was wanted
+                        // from it: another network may get to read it, or it says why not.
+                        failed @ (Err(_) | Ok(Err(_))) if crate::youtube::other_video_site(&url) || crate::social::unread_site(&url) => {
+                            last_error = failed.ok().and_then(Result::err).unwrap_or_else(|| "The server didn't answer".to_string());
+                            looked = false;
+                            continue;
+                        }
+                        // Any other page that can't be read is saved as any link is.
                         _ => {}
                     }
                 }
@@ -3055,7 +3073,7 @@ impl Drop for OwnPort {
 /// announced on the local network. Peers are looked for through each of the networks (see
 /// `trackers`). It stops when it is done, unless finished torrents are to be shared.
 async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &CancellationToken, mut networks: Vec<Arc<NetRt>>, url: &str) -> Result<(), String> {
-    use librqbit::{AddTorrent, AddTorrentOptions, ConnectionOptions, Session, SessionOptions};
+    use librqbit::{storage::StorageFactoryExt, AddTorrent, AddTorrentOptions, ConnectionOptions, Session, SessionOptions};
     let cancelled = || "Stopped".to_string();
     // One that has its place already stays there, whatever folder new downloads go to by now.
     let placed = {
@@ -3165,13 +3183,17 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
     let librqbit::AddTorrentResponse::ListOnly(listed) = listed else { return Err("The torrent couldn't be started".to_string()) };
     // The library lets a name through that climbs out of the folder ("..", hidden behind a mark
     // that is dropped later) or, on Windows, names another drive. Nothing of such a torrent is written.
-    if !listed.info.iter_file_details().all(|f| stays_inside(&f.filename.to_pathbuf())) {
+    // (Under Windows' rules each part of a name is made to fit first, so none can be a way out.)
+    let theirs: Vec<String> = listed.info.iter_file_details().map(|f| f.filename.to_pathbuf().to_string_lossy().into_owned()).collect();
+    let names = if crate::names::windows() { crate::names::on_windows(listed.info.iter_file_details().map(|f| f.filename.iter_components().map(|c| c.into_owned()).collect())) } else { theirs.clone() };
+    let climbs = listed.info.iter_file_details().any(|f| f.filename.iter_components().any(|c| matches!(c.trim(), "." | "..")));
+    if climbs || !names.iter().all(|name| stays_inside(Path::new(name))) {
         return Err("This torrent isn't safe: it has files that would go outside its folder".to_string());
     }
     if let Some(bytes) = file.as_ref().filter(|_| keep) {
         let _ = keep_torrent(&kept, bytes);
     }
-    let inside: Vec<(String, u64, u64)> = listed.info.iter_file_details().map(|f| (f.filename.to_pathbuf().to_string_lossy().into_owned(), f.len, 0)).collect();
+    let inside: Vec<(String, u64, u64)> = names.iter().zip(listed.info.iter_file_details()).map(|(name, f)| (name.clone(), f.len, 0)).collect();
     let count = inside.len();
     // The disk is asked before the list is locked, as for any other file.
     let place_for = |taken: &[PathBuf]| match &inside[..] {
@@ -3225,6 +3247,7 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
         only_files: applied.clone(),
         output_folder: Some(folder.to_string_lossy().into_owned()),
         initial_peers: Some(listed.seen_peers),
+        storage_factory: (names != theirs).then(|| crate::names::Named(Arc::new(names)).boxed()),
         ..Default::default()
     };
     let added = tokio::select! {
@@ -3303,9 +3326,7 @@ async fn run_torrent(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Cancellatio
             return Err(format!("The torrent stopped: {error}"));
         }
         if names.is_empty() {
-            if let Ok(found) = torrent.with_metadata(|m| m.file_infos.iter().map(|f| (f.relative_filename.to_string_lossy().into_owned(), f.len)).collect::<Vec<_>>()) {
-                names = found;
-            }
+            names = inside.iter().map(|(name, len, _)| (name.clone(), *len)).collect();
         }
         let (total, have) = (stats.total_bytes, stats.progress_bytes.min(stats.total_bytes));
         if checking {

@@ -14,6 +14,8 @@ What the app does to keep you safe:
 - The libraries inside are checked for known security holes with every change to the code.
 - It has no account, and it never reads your browser's cookies or passwords.
 
+On Android the app passes its own connections through a small relay inside the app, which is how each one is kept to its network. It listens on the phone only, wants a password that is new each time, and can't read what is encrypted (https).
+
 The Android app is signed with one lasting key: Android refuses an update from anyone else.
 
 What it doesn't have yet: a paid signing certificate for Mac and Windows, so those can't confirm who made it. Get it

@@ -395,13 +395,13 @@ pub(crate) fn unbound_client() -> reqwest::Result<reqwest::Client> {
 
 /// An HTTP client whose every connection leaves through `network`. `None`: the OS default route.
 pub fn client_for(network: Option<&Network>) -> reqwest::Result<reqwest::Client> {
-    through(builder(), network)
+    through(builder(), network, false)
 }
 
 /// The same for a look at a link nobody has pressed Download on yet: it only ever reaches
 /// addresses on the internet, whatever a name there leads to.
 pub(crate) fn preview_client(network: Option<&Network>) -> reqwest::Result<reqwest::Client> {
-    through(builder().dns_resolver(std::sync::Arc::new(PublicOnly)), network)
+    through(builder().dns_resolver(std::sync::Arc::new(PublicOnly)), network, true)
 }
 
 /// Looks names up and keeps only the addresses on the internet.
@@ -419,12 +419,17 @@ impl reqwest::dns::Resolve for PublicOnly {
     }
 }
 
-fn through(mut builder: reqwest::ClientBuilder, network: Option<&Network>) -> reqwest::Result<reqwest::Client> {
+/// `_public`: whether it may only reach the internet (a resolver sees to that, except in the tunnel).
+fn through(mut builder: reqwest::ClientBuilder, network: Option<&Network>, _public: bool) -> reqwest::Result<reqwest::Client> {
     if let Some(network) = network {
         // A proxy set for the whole system would carry every network's traffic out the same
         // way; a connection pinned to a network goes straight out through it.
         builder = builder.no_proxy();
-        builder = if network.address.is_loopback() || !DEVICE_BINDING || !may_bind(&network.id) {
+        #[cfg(unix)]
+        if hooked() {
+            return crate::tunnel::through(builder, &network.id, _public)?.build();
+        }
+        builder = if network.address.is_loopback() || !binds(&network.id) {
             // Loopback (tests), or a system where the device can't be bound: the source address
             // picks the route.
             builder.local_address(network.address)
@@ -436,8 +441,43 @@ fn through(mut builder: reqwest::ClientBuilder, network: Option<&Network>) -> re
     builder.build()
 }
 
+#[cfg(unix)]
+type SocketHook = Box<dyn Fn(std::os::fd::RawFd, &str) -> std::io::Result<()> + Send + Sync>;
+#[cfg(unix)]
+static HOOK: std::sync::OnceLock<SocketHook> = std::sync::OnceLock::new();
+
+/// For Android, where an app can tie a socket to a network only by asking the system: from now on
+/// `hook` does that for every socket, given the socket and the id of its network, before it
+/// connects. To be set before the engine is opened; only the first one counts.
+#[cfg(unix)]
+pub fn set_socket_hook(hook: impl Fn(std::os::fd::RawFd, &str) -> std::io::Result<()> + Send + Sync + 'static) {
+    let _ = HOOK.set(Box::new(hook));
+}
+
+/// Ties the socket to the network with the hook; `None` if there is none.
+#[cfg(unix)]
+pub(crate) fn hook(socket: std::os::fd::RawFd, id: &str) -> Option<std::io::Result<()>> {
+    hooked().then(|| HOOK.get().map(|hook| hook(socket, id))).flatten()
+}
+
+pub(crate) fn hooked() -> bool {
+    // (BG_HOOK, for tests: everything goes the way it does with a hook.)
+    #[cfg(unix)]
+    return HOOK.get().is_some() || dev_var("BG_HOOK").is_some_and(|_| {
+        set_socket_hook(|_, _| Ok(()));
+        true
+    });
+    #[cfg(not(unix))]
+    false
+}
+
+/// Whether sockets can be tied to this network itself; else their source address picks the way.
+pub(crate) fn binds(id: &str) -> bool {
+    hooked() || (DEVICE_BINDING && may_bind(id))
+}
+
 /// Whether sockets can be bound to a device here.
-pub const DEVICE_BINDING: bool = cfg!(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "ios"));
+const DEVICE_BINDING: bool = cfg!(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "ios"));
 
 #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "ios"))]
 fn bind_device(builder: reqwest::ClientBuilder, device: &str) -> reqwest::ClientBuilder {
@@ -447,7 +487,7 @@ fn bind_device(builder: reqwest::ClientBuilder, device: &str) -> reqwest::Client
 /// Whether this program is allowed to bind sockets to a device: Linux before 5.7 keeps that
 /// for root, and every connection would fail.
 #[cfg(any(target_os = "android", target_os = "linux"))]
-pub(crate) fn may_bind(device: &str) -> bool {
+fn may_bind(device: &str) -> bool {
     use std::os::fd::AsRawFd;
     let Ok(socket) = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)) else { return true };
     // SAFETY: the socket is open and the name is `device.len()` bytes long.
@@ -456,7 +496,7 @@ pub(crate) fn may_bind(device: &str) -> bool {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "linux")))]
-pub(crate) fn may_bind(_device: &str) -> bool {
+fn may_bind(_device: &str) -> bool {
     true
 }
 

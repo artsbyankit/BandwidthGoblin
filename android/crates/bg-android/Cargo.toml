@@ -22,6 +22,7 @@ eframe = { workspace = true, features = ["android-native-activity"] }
 winit = { version = "0.30", features = ["android-native-activity"] }
 ndk = "0.9"
 jni = "0.21"
+libc = "0.2"
 android_logger = "0.15"
 
 # Packaging with `cargo apk build` (cargo-apk). The manifest below becomes AndroidManifest.xml.
@@ -96,13 +97,17 @@ scheme = "file"
 host = "*"
 path_pattern = ".*\\.torrent"
 
-# Only what is needed. Later perhaps: CHANGE_NETWORK_STATE (requestNetwork for mobile data
-# while Wi-Fi is on).
+# Only what is needed. CHANGE_NETWORK_STATE: with Wi-Fi on, Android keeps mobile data as a
+# background network that apps can't send on; requestNetwork brings it to the front for this
+# app while downloads run (a normal permission, granted at install).
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.ACCESS_NETWORK_STATE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.CHANGE_NETWORK_STATE"
 
 # Downloads carry on with the screen off: a foreground service of the data-sync kind, its
 # notification, and the processor and Wi-Fi kept awake only while something downloads.

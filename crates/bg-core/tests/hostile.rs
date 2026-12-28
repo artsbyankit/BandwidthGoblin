@@ -140,6 +140,22 @@ fn a_page_is_never_saved_as_the_video_it_names() {
     assert!(matches!(end, Status::Failed(_)), "{end:?}: {:?}", engine.download(id).unwrap().path);
 }
 
+/// A video site that shows its page once and then turns the app away: the page must not be saved
+/// in the video's place.
+#[test]
+fn a_video_sites_page_is_not_saved_when_it_cannot_be_read() {
+    let address = server(|head, _| {
+        if head.contains("mozilla") { b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec() } else { page("<title>A video</title>") }
+    });
+    // Safety: no other test reads or sets it, and the address is this server's alone.
+    unsafe { std::env::set_var("BG_VIDEO_SITE", address.to_string()) };
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path());
+    let id = engine.add(&format!("http://{address}/watch/1")).unwrap();
+    let Status::Failed(why) = ended(&engine, id) else { panic!("{:?}", engine.download(id).unwrap().status) };
+    assert!(why.contains("403"), "{why}");
+}
+
 #[test]
 fn an_impossible_size_is_refused() {
     let at = server(|_, _| b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/18446744073709551615\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".to_vec());

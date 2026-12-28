@@ -266,9 +266,7 @@ pub fn copy_torrent(env: &mut JNIEnv, ctx: &JObject, uri: &JObject) -> Option<st
         if bytes.first() != Some(&b'd') {
             return None;
         }
-        let cache = env.call_method(ctx, "getCacheDir", "()Ljava/io/File;", &[]).ok()?.l().ok()?;
-        let cache = env.call_method(&cache, "getAbsolutePath", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
-        let dir = std::path::PathBuf::from(string(env, cache)?).join("opened");
+        let dir = opened_dir(env, ctx)?;
         std::fs::create_dir_all(&dir).ok()?;
         let path = dir.join(name);
         std::fs::write(&path, &bytes).ok()?;
@@ -276,6 +274,94 @@ pub fn copy_torrent(env: &mut JNIEnv, ctx: &JObject, uri: &JObject) -> Option<st
     })();
     failed(env);
     out
+}
+
+/// Where copies of opened .torrent files are kept: the app's cache, "opened".
+pub fn opened_dir(env: &mut JNIEnv, ctx: &JObject) -> Option<std::path::PathBuf> {
+    let out = (|| {
+        let cache = env.call_method(ctx, "getCacheDir", "()Ljava/io/File;", &[]).ok()?.l().ok()?;
+        let cache = env.call_method(&cache, "getAbsolutePath", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+        Some(std::path::PathBuf::from(string(env, cache)?).join("opened"))
+    })();
+    failed(env);
+    out
+}
+
+/// Removes the copies no unfinished download is added from (finished, removed, or never added).
+/// A copy made in the last ten minutes stays: it may still be on its way into the add sheet.
+pub fn tidy_opened(dir: &Path, wanted: &[String]) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let fresh = entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 600);
+        let link = bg_engine::torrent_file_link(&path);
+        let needed = link.is_some_and(|l| wanted.iter().any(|w| w.trim() == l));
+        if !needed && !fresh {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn parse_uri<'a>(env: &mut JNIEnv<'a>, s: &str) -> Option<JObject<'a>> {
+    let u = env.new_string(s).ok()?;
+    env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&u)]).ok()?.l().ok()
+}
+
+/// Opens a file in a picked folder (by its document uri) in the app the phone picks.
+pub fn open_doc(env: &mut JNIEnv, ctx: &JObject, doc: &str, name: &str) -> Option<String> {
+    let m = mime(env, Path::new(name));
+    let shown = (|| {
+        let uri = parse_uri(env, doc)?;
+        let action = env.new_string("android.intent.action.VIEW").ok()?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).ok()?;
+        let m = env.new_string(&m).ok()?;
+        env.call_method(&intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&uri), JValue::Object(&m)]).ok()?;
+        env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(FLAGS)]).ok()?;
+        Some(start(env, ctx, &intent))
+    })();
+    failed(env);
+    match shown {
+        Some(true) => None,
+        _ => Some("The file was moved or deleted, or no app opens it".to_owned()),
+    }
+}
+
+/// The share sheet for a file in a picked folder.
+pub fn share_doc(env: &mut JNIEnv, ctx: &JObject, doc: &str, name: &str) -> Option<String> {
+    let m = mime(env, Path::new(name));
+    let shown = (|| {
+        let uri = parse_uri(env, doc)?;
+        let action = env.new_string("android.intent.action.SEND").ok()?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).ok()?;
+        let m = env.new_string(&m).ok()?;
+        env.call_method(&intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&m)]).ok()?;
+        let key = env.new_string("android.intent.extra.STREAM").ok()?;
+        env.call_method(&intent, "putExtra", "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;", &[JValue::Object(&key), JValue::Object(&uri)]).ok()?;
+        env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(0x1)]).ok()?;
+        let title = env.new_string("Share").ok()?;
+        let chooser = env.call_static_method("android/content/Intent", "createChooser", "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;", &[JValue::Object(&intent), JValue::Object(&title)]).ok()?.l().ok()?;
+        env.call_method(&chooser, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(FLAGS)]).ok()?;
+        Some(start(env, ctx, &chooser))
+    })();
+    failed(env);
+    (shown != Some(true)).then(|| "Couldn't share it".to_owned())
+}
+
+/// Shows a picked folder in the phone's Files app.
+pub fn show_tree(env: &mut JNIEnv, ctx: &JObject, tree: &str) -> Option<String> {
+    let shown = (|| {
+        let tree_uri = parse_uri(env, tree)?;
+        let doc_id = env.call_static_method("android/provider/DocumentsContract", "getTreeDocumentId", "(Landroid/net/Uri;)Ljava/lang/String;", &[JValue::Object(&tree_uri)]).ok()?.l().ok()?;
+        let dir = env.call_static_method("android/provider/DocumentsContract", "buildDocumentUriUsingTree", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&tree_uri), JValue::Object(&doc_id)]).ok()?.l().ok()?;
+        let action = env.new_string("android.intent.action.VIEW").ok()?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).ok()?;
+        let m = env.new_string("vnd.android.document/directory").ok()?;
+        env.call_method(&intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&dir), JValue::Object(&m)]).ok()?;
+        env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(FLAGS)]).ok()?;
+        Some(start(env, ctx, &intent))
+    })();
+    failed(env);
+    (shown != Some(true)).then(|| "Open the Files app to see that folder".to_owned())
 }
 
 /// KetChi, the movie app.
@@ -317,6 +403,23 @@ pub fn watch_in_ketchi(env: &mut JNIEnv, ctx: &JObject, file: &Path) -> Option<S
         Some(true) => None,
         _ => Some("KetChi didn't open it".to_owned()),
     }
+}
+
+/// Opens a moved video (a document in a picked folder) in KetChi.
+pub fn watch_doc_in_ketchi(env: &mut JNIEnv, ctx: &JObject, doc: &str) -> Option<String> {
+    let shown = (|| {
+        let uri = parse_uri(env, doc)?;
+        let action = env.new_string("android.intent.action.VIEW").ok()?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).ok()?;
+        let m = env.new_string("video/*").ok()?;
+        env.call_method(&intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&uri), JValue::Object(&m)]).ok()?;
+        let pkg = env.new_string(KETCHI).ok()?;
+        env.call_method(&intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&pkg)]).ok()?;
+        env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(FLAGS)]).ok()?;
+        Some(start(env, ctx, &intent))
+    })();
+    failed(env);
+    (shown != Some(true)).then(|| "KetChi didn't open it".to_owned())
 }
 
 /// The system share sheet for a saved file.

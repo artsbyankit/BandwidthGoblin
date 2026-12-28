@@ -131,6 +131,7 @@ pub fn init(env: &mut JNIEnv, activity: &JObject, list: Option<std::path::PathBu
         &[
             NativeMethod { name: "newIntent".into(), sig: "()V".into(), fn_ptr: new_intent as *mut _ },
             NativeMethod { name: "activityResult".into(), sig: "(IILandroid/content/Intent;)V".into(), fn_ptr: activity_result as *mut _ },
+            NativeMethod { name: "destroying".into(), sig: "()V".into(), fn_ptr: destroying as *mut _ },
         ],
     )
     .ok()?;
@@ -157,6 +158,52 @@ fn saver() -> MutexGuard<'static, Saver> {
     SAVER.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// The engine, once the screen has made it (the service's thread uses it too).
+pub fn engine() -> Option<std::sync::Arc<bg_engine::Engine>> {
+    ENGINE.get().cloned()
+}
+
+/// The request that keeps mobile data usable next to Wi-Fi (its callback), while held.
+static CELLULAR: Mutex<Option<GlobalRef>> = Mutex::new(None);
+
+/// With Wi-Fi on, Android keeps mobile data up only as a background network, which apps can't
+/// send on. ConnectivityManager.requestNetwork for a cellular internet network brings it to the
+/// front for this app, so connections bound to it go out; unregistering gives it back. Called
+/// often: does something only when the wish changes.
+pub fn want_cellular(on: bool) {
+    let mut held = CELLULAR.lock().unwrap_or_else(|e| e.into_inner());
+    if on == held.is_some() {
+        return;
+    }
+    let done = with_app(|env, ctx| {
+        let name = env.new_string("connectivity").ok()?;
+        let cm = env.call_method(ctx, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)]).ok()?.l().ok()?;
+        if on {
+            let builder = env.new_object("android/net/NetworkRequest$Builder", "()V", &[]).ok()?;
+            // TRANSPORT_CELLULAR = 0, NET_CAPABILITY_INTERNET = 12.
+            env.call_method(&builder, "addTransportType", "(I)Landroid/net/NetworkRequest$Builder;", &[JValue::Int(0)]).ok()?;
+            env.call_method(&builder, "addCapability", "(I)Landroid/net/NetworkRequest$Builder;", &[JValue::Int(12)]).ok()?;
+            let request = env.call_method(&builder, "build", "()Landroid/net/NetworkRequest;", &[]).ok()?.l().ok()?;
+            let callback = env.new_object("android/net/ConnectivityManager$NetworkCallback", "()V", &[]).ok()?;
+            env.call_method(&cm, "requestNetwork", "(Landroid/net/NetworkRequest;Landroid/net/ConnectivityManager$NetworkCallback;)V", &[JValue::Object(&request), JValue::Object(&callback)]).ok()?;
+            *held = Some(env.new_global_ref(callback).ok()?);
+            log::info!("asked for mobile data next to Wi-Fi");
+        } else if let Some(callback) = held.take() {
+            env.call_method(&cm, "unregisterNetworkCallback", "(Landroid/net/ConnectivityManager$NetworkCallback;)V", &[JValue::Object(callback.as_obj())]).ok()?;
+            log::info!("gave mobile data back");
+        }
+        Some(())
+    });
+    if done.is_none() && on {
+        log::warn!("couldn't ask for mobile data next to Wi-Fi");
+    }
+}
+
+/// The app's own data folder (where the engine keeps its list).
+pub fn data_dir() -> Option<std::path::PathBuf> {
+    JVM.get()?.list.as_ref()?.parent().map(|p| p.to_path_buf())
+}
+
 pub fn set_engine(engine: std::sync::Arc<bg_engine::Engine>) {
     let _ = ENGINE.set(engine);
 }
@@ -167,7 +214,7 @@ pub fn set_saver_pause(on: bool) {
 
 /// A message about Battery Saver for the screens, once.
 pub fn take_notice() -> Option<String> {
-    saver().notice.take()
+    saver().notice.take().or_else(super::mover::take_notice)
 }
 
 /// Android's Battery Saver (PowerManager.isPowerSaveMode).
@@ -229,14 +276,56 @@ extern "system" fn new_intent(_env: JNIEnv, _this: JObject) {
     }
 }
 
+/// The screen is closing for good. Android then waits for the screen's loop to stop, which it
+/// never does (eframe doesn't end on that), and calls the app frozen after a few seconds. With
+/// nothing downloading the process simply ends now; with downloads going the service keeps it
+/// alive and they carry on.
+extern "system" fn destroying(_env: JNIEnv, _this: JObject) {
+    let downloading = state().running;
+    if !downloading {
+        log::info!("screen closed with nothing downloading: ending");
+        exit_now();
+    }
+}
+
 /// The request code of the file picker the app opens for a .torrent file.
 pub const PICK_TORRENT: i32 = 0x4247;
 /// The file the picker came back with (a content:// uri), until the next frame takes it.
 pub static PICKED: Mutex<Option<GlobalRef>> = Mutex::new(None);
+/// The request code of the folder picker (a place to save).
+pub const PICK_FOLDER: i32 = 0x4246;
+/// The folder picked there (its tree uri, access kept), until the next frame takes it.
+pub static PICKED_FOLDER: Mutex<Option<String>> = Mutex::new(None);
 
 extern "system" fn activity_result(mut env: JNIEnv, _this: JObject, request: jint, result: jint, data: JObject) {
     // RESULT_OK = -1.
-    if request != PICK_TORRENT || result != -1 || data.is_null() {
+    if result != -1 || data.is_null() {
+        return;
+    }
+    if request == PICK_FOLDER {
+        // Keep the access after the app restarts (read and write = 3), then hand it on.
+        let tree = (|| {
+            let uri = env.call_method(&data, "getData", "()Landroid/net/Uri;", &[]).ok()?.l().ok()?;
+            if uri.is_null() {
+                return None;
+            }
+            let app = &JVM.get()?.app;
+            let resolver = env.call_method(app.as_obj(), "getContentResolver", "()Landroid/content/ContentResolver;", &[]).ok()?.l().ok()?;
+            env.call_method(&resolver, "takePersistableUriPermission", "(Landroid/net/Uri;I)V", &[JValue::Object(&uri), JValue::Int(3)]).ok()?;
+            let s = env.call_method(&uri, "toString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+            env.get_string(&s.into()).ok().map(String::from)
+        })();
+        cleared(&mut env);
+        if let Some(tree) = tree {
+            *PICKED_FOLDER.lock().unwrap_or_else(|e| e.into_inner()) = Some(tree);
+            NEW_INTENT.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(wake) = WAKE.get() {
+                wake();
+            }
+        }
+        return;
+    }
+    if request != PICK_TORRENT {
         return;
     }
     let uri = env.call_method(&data, "getData", "()Landroid/net/Uri;", &[]).ok().and_then(|v| v.l().ok()).filter(|u| !u.is_null());
@@ -533,6 +622,10 @@ fn finish(s: &mut State, hidden: bool) {
     let notify = s.notify;
     stop(s);
     with_app(|env, ctx| {
+        // Finished downloads bound for a picked folder go there before the app may end.
+        if let Some(engine) = ENGINE.get() {
+            super::mover::run(env, ctx, engine);
+        }
         super::files::publish_finished(env, ctx);
         Some(())
     });
@@ -553,7 +646,7 @@ fn finish(s: &mut State, hidden: bool) {
             with_app(|env, _| env.call_method(jvm.activity.as_obj(), "finishAndRemoveTask", "()V", &[]).ok().map(|_| ()));
         }
         std::thread::sleep(Duration::from_millis(500));
-        std::process::exit(0);
+        exit_now();
     }
 }
 
@@ -641,4 +734,16 @@ fn worker(generation: u64) {
             update(&t, loud);
         }
     }
+}
+
+/// Ends the process at once. `exit` runs the libraries' clean-up first, which can wait on the
+/// main thread while that one waits for the closing screen: a freeze Android calls "not
+/// responding". Everything worth keeping is saved by now (settings when the app went off
+/// screen; the engine as each download changes).
+pub fn exit_now() -> ! {
+    extern "C" {
+        fn _exit(code: i32) -> !;
+    }
+    // SAFETY: _exit only ends the process.
+    unsafe { _exit(0) }
 }

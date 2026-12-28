@@ -48,6 +48,32 @@ pub(crate) async fn look(network: Option<&crate::net::Network>, link: &str, spen
     tokio::time::timeout(Duration::from_secs(12), look_at(&client, link, &url, spent)).await.ok()?
 }
 
+/// How long one network is given before the next one is asked too.
+const NEXT_AFTER: Duration = Duration::from_secs(3);
+
+/// The first of these looks that finds something. Each starts once the one before it has found
+/// nothing, or has kept everyone waiting.
+pub(crate) async fn first_found<F: std::future::Future<Output = Option<Found>>>(looks: impl Iterator<Item = F>) -> Option<Found> {
+    let mut looks = looks.fuse();
+    let mut running = futures_util::stream::FuturesUnordered::new();
+    running.push(looks.next()?);
+    let mut more = true;
+    loop {
+        let next = tokio::select! {
+            done = running.next() => match done {
+                Some(Some(found)) => return Some(found),
+                Some(None) => looks.next(),
+                None => return None,
+            },
+            _ = tokio::time::sleep(NEXT_AFTER), if more => looks.next(),
+        };
+        match next {
+            Some(look) => running.push(look),
+            None => more = false,
+        }
+    }
+}
+
 /// Not on the user's own network, not with a name and password in it, and not one that opening
 /// can use up: a sign-in, reset or unsubscribe link, or one with a token in it.
 fn may_look(url: &url::Url) -> bool {
@@ -190,6 +216,22 @@ mod tests {
         for link in ["https://vimeo.com/76979871", "https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=3", "https://a.com/ubuntu.iso"] {
             assert!(may_look(&url::Url::parse(link).unwrap()), "{link}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_network_that_does_not_answer_is_not_the_end_of_it() {
+        let found = |title: &str| Some(Found { title: title.into(), from: None, size: None, page: false, picture: None });
+        let look = |secs: u64, answer: Option<Found>| async move {
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            answer
+        };
+        let begun = tokio::time::Instant::now();
+        assert_eq!(first_found([look(12, None), look(1, found("b"))].into_iter()).await, found("b"));
+        assert_eq!(begun.elapsed().as_secs(), 4);
+        // One that says at once that there is nothing holds nobody up; a slow answer still counts.
+        assert_eq!(first_found([look(0, None), look(9, found("b")), look(12, None)].into_iter()).await, found("b"));
+        assert_eq!(first_found([look(1, None), look(12, None)].into_iter()).await, None);
+        assert_eq!(first_found(std::iter::empty::<std::future::Ready<Option<Found>>>()).await, None);
     }
 
     #[test]

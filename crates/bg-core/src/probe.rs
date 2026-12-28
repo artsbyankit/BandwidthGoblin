@@ -70,6 +70,12 @@ pub fn describe(error: &reqwest::Error) -> String {
         if text.contains("dns error") || text.contains("failed to lookup address") {
             return NO_ADDRESS.to_string();
         }
+        // (What this app's own tunnel says.)
+        for (said, meant) in [("SOCKS error: host unreachable", NO_ADDRESS), ("SOCKS error: network unreachable", NO_WAY), ("SOCKS error: connection refused", "it refused the connection")] {
+            if text == said {
+                return meant.to_string();
+            }
+        }
         if let Some(io) = inner.downcast_ref::<std::io::Error>() {
             use std::io::ErrorKind::*;
             match io.kind() {
@@ -306,11 +312,14 @@ pub fn sanitize_file_name(name: &str) -> String {
         end -= 1;
     }
     let stem = stem[..end].trim_end_matches(['.', ' ']);
-    // Windows keeps these names for devices, whatever the extension.
-    let device = stem.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || (device.chars().count() == 4 && (device.starts_with("COM") || device.starts_with("LPT")) && device.ends_with(|c: char| c.is_ascii_digit() || "¹²³".contains(c)));
-    format!("{}{stem}{extension}", if reserved || stem.is_empty() { "_" } else { "" })
+    format!("{}{stem}{extension}", if reserved(stem) || stem.is_empty() { "_" } else { "" })
+}
+
+/// Whether Windows keeps this name for a device, whatever the extension.
+pub(crate) fn reserved(name: &str) -> bool {
+    let device = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (device.chars().count() == 4 && (device.starts_with("COM") || device.starts_with("LPT")) && device.ends_with(|c: char| c.is_ascii_digit() || "¹²³".contains(c)))
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ pub mod limit;
 pub mod audio;
 pub mod bridge;
 pub mod mux;
+mod names;
 pub mod relay;
 pub mod net;
 pub mod plan;
@@ -24,6 +25,8 @@ pub mod progress;
 pub mod scheduler;
 pub mod social;
 pub mod trackers;
+#[cfg(unix)]
+mod tunnel;
 pub mod youtube;
 #[cfg(windows)]
 mod win;

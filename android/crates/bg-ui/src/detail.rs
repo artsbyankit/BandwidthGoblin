@@ -63,7 +63,13 @@ pub fn frame(
                 Sense::hover(),
             );
             let p = ui.painter().clone();
-            let (l, r) = (rect.left() + 20.0, rect.right() - 20.0);
+            // Sideways (or any screen this wide): the progress and actions on the left, the
+            // details on the right, rather than one very long line of buttons.
+            let two_col = rect.width() >= 700.0;
+            let (mut l, mut r) = (rect.left() + 20.0, rect.right() - 20.0);
+            if two_col {
+                r = rect.center().x - 12.0;
+            }
             let mut y = rect.top() + 12.0;
 
             let mut job = egui::text::LayoutJob::simple(
@@ -264,14 +270,20 @@ pub fn frame(
                 {
                     match i {
                         // A saved file is shared as the file (its full path); otherwise the link.
-                        0 if it.status == St::Done && !it.folder.is_empty() => host.share(&format!("{}/{}", it.folder.trim_end_matches('/'), it.name)),
-                        0 => host.share(&it.url),
+                        0 => host.share_item(&it),
                         1 => host.write_clipboard(&it.url),
                         _ => host.show_in_folder(&it),
                     }
                 }
             }
             y += 64.0;
+            // Where the left column ends; the details start again at the top on the right.
+            let left_end = y - rect.top();
+            if two_col {
+                l = rect.center().x + 12.0;
+                r = rect.right() - 20.0;
+                y = rect.top() + 12.0 + 40.0;
+            }
 
             // Share of this download: a quiet footnote per network, good to know, not important.
             if rows > 0.0 {
@@ -355,7 +367,7 @@ pub fn frame(
             // Remove from list, and Hold to cancel (a tap only says to hold).
             let half = (r - l - 10.0) / 2.0;
             let remove = Rect::from_min_size(pos2(l, y), vec2(half, 48.0));
-            let end = remove.bottom() - rect.top();
+            let end = (remove.bottom() - rect.top()).max(left_end);
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("detail-h", id)), end));
             if ui::pill(
                 ui,

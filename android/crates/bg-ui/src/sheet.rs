@@ -61,6 +61,11 @@ const QUALITIES: [&str; 4] = ["Best", "1080p", "720p", "480p"];
 /// The last two parts of a path, which is all that fits and all that tells folders apart.
 
 impl Sheet {
+    /// The folder this download goes to (one just picked with the phone's picker).
+    pub fn set_folder(&mut self, folder: String) {
+        self.folder = Some(folder);
+    }
+
     /// Reads the clipboard once, now, while the app is in front (Android allows nothing else).
     pub fn open(
         backend: &dyn Backend,
@@ -120,7 +125,8 @@ impl Sheet {
     /// The scrolling body's height (the buttons are pinned outside it).
     fn content_height(&self, video: bool, valid: bool) -> f32 {
         let top = 56.0 + 52.0 + 26.0;
-        let preview = if valid { self.thumb_height() + 114.0 } else { 0.0 };
+        // A tall clip's picture sits beside its name and details; a wide one above them.
+        let preview = if !valid { 0.0 } else if self.tall() { self.thumb_height() + 12.0 } else { self.thumb_height() + 114.0 };
         let mut choices = 0.0;
         if video {
             choices += 34.0 + self.quality_h + 48.0;
@@ -154,10 +160,11 @@ impl Sheet {
         if self.short {
             return 84.0;
         }
+        // Kept small: a glance at what it is, not a player.
         if self.tall() {
-            150.0
+            156.0
         } else {
-            132.0
+            108.0
         }
     }
 
@@ -514,7 +521,8 @@ impl Sheet {
                     backend.apply_prefs(&trial);
                 }
                 match backend.add_with(&url, start_now, &choices) {
-                    Ok(_) => {
+                    Ok(id) => {
+                        host.download_added(id, &trial.folder);
                         // The rest of a multi-link paste goes in with the same choices; one the
                         // engine refuses (already there, say) is skipped.
                         for more in std::mem::take(&mut self.more) {
@@ -712,8 +720,11 @@ impl Sheet {
             // The picture follows the clip's shape (wide 16:9 or tall 9:16), centred over a soft,
             // lighter copy of itself instead of black bars.
             let h = self.thumb_height();
-            let thumb = Rect::from_min_size(pos2(l, y), vec2(r - l, h));
-            let aspect = if self.tall() { 9.0 / 16.0 } else { 16.0 / 9.0 };
+            let tall = self.tall();
+            // Tall (reels, Shorts, TikToks): a portrait picture on the left, the name and details
+            // beside it. Wide: a small 16:9 picture above them.
+            let thumb = if tall { Rect::from_min_size(pos2(l, y), vec2(h * 9.0 / 16.0, h)) } else { Rect::from_min_size(pos2(l, y), vec2(r - l, h)) };
+            let aspect = if tall { 9.0 / 16.0 } else { 16.0 / 9.0 };
             let inner = Rect::from_center_size(thumb.center(), vec2((h * aspect).min(r - l), h));
             let color = kind.color(pal.dark);
             let picture = self
@@ -778,7 +789,8 @@ impl Sheet {
                     mark,
                 );
             }
-            y = thumb.bottom() + 12.0;
+            let (tl, tr) = if tall { (thumb.right() + 14.0, r) } else { (l, r) };
+            y = if tall { thumb.top() + 2.0 } else { thumb.bottom() + 12.0 };
             let (name, channel) = match &self.preview {
                 Preview::Found(f) if !f.title.trim().is_empty() => {
                     (f.title.clone(), f.channel.clone())
@@ -789,14 +801,16 @@ impl Sheet {
                 name,
                 crate::font(16.0, Weight::Semi),
                 pal.ink,
-                r - l,
+                tr - tl,
             );
-            job.wrap.max_rows = 2;
+            // Beside a tall picture there is room for more of the name.
+            job.wrap.max_rows = if tall { 4 } else { 2 };
             job.wrap.overflow_character = Some('…');
             let g = p.layout_job(job);
-            p.galley(pos2(l, y), g, pal.ink);
+            let name_h = g.rect.height();
+            p.galley(pos2(tl, y), g, pal.ink);
             // Room for two lines whatever the title, so nothing below shifts as it is typed.
-            y += 50.0;
+            y += if tall { name_h.max(22.0) + 6.0 } else { 50.0 };
             let page = matches!(&self.preview, Preview::Found(f) if f.page);
             let label = if page { "Web page" } else { kind.label() };
             let link_now = self.link();
@@ -808,14 +822,14 @@ impl Sheet {
             } };
             draw::text_ex(
                 &p,
-                pos2(l, y + 8.0),
+                pos2(tl, y + 8.0),
                 Align2::LEFT_CENTER,
                 &site,
                 13.0,
                 Weight::Medium,
                 pal.muted,
                 0.0,
-                r - l,
+                tr - tl,
             );
             let quiet = if kind.video() {
                 format!(
@@ -831,16 +845,18 @@ impl Sheet {
             } else {
                 "Size shows once it starts".to_owned()
             };
-            draw::text(
+            draw::text_ex(
                 &p,
-                pos2(l, y + 30.0),
+                pos2(tl, y + 30.0),
                 Align2::LEFT_CENTER,
                 &quiet,
                 13.0,
                 Weight::Medium,
                 pal.muted,
+                0.0,
+                tr - tl,
             );
-            y += 52.0;
+            y = if tall { (y + 52.0).max(thumb.bottom() + 12.0) } else { y + 52.0 };
             if self.two_col {
                 l = mid + 10.0;
                 r = r0;
@@ -857,16 +873,18 @@ impl Sheet {
                     Weight::Medium,
                     pal.muted,
                 );
-                let (picked, qh) = ui::choice(
-                    ui,
-                    &pal,
-                    pos2(l, y + 24.0),
-                    &QUALITIES,
-                    self.quality,
-                    r - l,
-                    "quality",
-                    cx.motion,
-                );
+                // With Sound only on there is no picture to choose for: faded, and not tappable.
+                let sound_only = self.sound_only;
+                let (picked, qh) = ui
+                    .scope(|ui| {
+                        if sound_only {
+                            ui.set_opacity(0.35);
+                            ui.disable();
+                        }
+                        ui::choice(ui, &pal, pos2(l, y + 24.0), &QUALITIES, self.quality, r - l, "quality", cx.motion)
+                    })
+                    .inner;
+                let picked = picked.filter(|_| !sound_only);
                 if let Some(q) = picked {
                     self.quality = q;
                 }
@@ -1067,7 +1085,11 @@ impl Sheet {
                     egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &label)
                 });
                 if resp.clicked() {
-                    self.folder = Some(path.clone());
+                    if path == crate::model::PICK_FOLDER {
+                        host.pick_folder();
+                    } else {
+                        self.folder = Some(path.clone());
+                    }
                 }
                 x = chip.right() + 8.0;
             }

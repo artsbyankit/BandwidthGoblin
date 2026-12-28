@@ -77,6 +77,9 @@ struct Callout {
 /// Moods it pulls on its own when nothing is going on, and for how long.
 const GESTURES: [(Mood, f64); 8] = [(Mood::Curious, 1.8), (Mood::Wink, 0.9), (Mood::Happy, 1.3), (Mood::Grumpy, 1.1), (Mood::Content, 1.5), (Mood::Owo, 1.6), (Mood::Skeptical, 1.7), (Mood::Bliss, 1.8)];
 
+/// The z's, hearts and marks that rise from the cat.
+const SIGNS: &str = "cat's signs";
+
 pub struct Pet {
     eyes: [[Spring; 3]; 2],
     tilt: Spring,
@@ -114,6 +117,8 @@ pub struct Pet {
     next_attention: f64,
     wander: Vec2,
     next_z: f64,
+    /// Nobody is there to see it: it sleeps without a sound.
+    pub quiet: bool,
     zs: u32,
     say_at: Option<(Mood, f64)>,
     callouts: Vec<Callout>,
@@ -152,6 +157,7 @@ impl Default for Pet {
             next_attention: 12.0,
             wander: Vec2::ZERO,
             next_z: 0.0,
+            quiet: false,
             zs: 0,
             say_at: None,
             callouts: Vec::new(),
@@ -314,7 +320,7 @@ impl Pet {
         }
         // z z Z while it sleeps, unhurried: a breath between each, a longer one after the Z.
         if self.mood == Mood::Sleepy && !hovered && lively {
-            if self.next_z < self.mood_at {
+            if self.next_z < self.mood_at || self.quiet {
                 self.next_z = now + 1.4;
             }
             if now >= self.next_z {
@@ -406,8 +412,22 @@ impl Pet {
             }
         }
 
+        // (The z's of its sleep drift so slowly that they have a pace of their own.)
+        self.stirs(now).is_some_and(|what| what != SIGNS || self.mood != Mood::Sleepy)
+    }
+
+    /// What about it is moving, if anything is.
+    pub fn stirs(&self, now: f64) -> Option<&'static str> {
         let springs = self.eyes.iter().flatten().chain([&self.tilt, &self.play, &self.press, &self.awake, &self.hearts, &self.brows, &self.ueyes]).chain(self.look.iter());
-        springs.into_iter().any(Spring::moving) || now < self.blink_until || self.react.is_some() || !self.callouts.is_empty() || self.say_at.is_some() || now - self.mood_at < 1.6
+        [
+            ("cat blinks", now < self.blink_until),
+            ("cat reacts", self.react.is_some()),
+            (SIGNS, !self.callouts.is_empty() || self.say_at.is_some()),
+            ("cat's mood", now - self.mood_at < 1.6),
+            ("cat moves", springs.into_iter().any(Spring::moving)),
+        ]
+        .into_iter()
+        .find_map(|(what, so)| so.then_some(what))
     }
 
     /// How far the head has folded into a plain round button (0 = cat, 1 = circle).
@@ -720,4 +740,34 @@ pub fn head(p: &Painter, center: Pos2, radius: f32, fold: f32, fill: Color32, ou
     }
     p.add(Shape::mesh(mesh));
     p.add(Shape::closed_line(pts, Stroke::new(1.6, outline)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asleep with nobody there, it makes no signs and asks for no frames; looked at again, it does.
+    #[test]
+    fn it_sleeps_without_a_sound_when_left_alone() {
+        let mut pet = Pet::default();
+        let mut now = 0.0;
+        let mut go = |pet: &mut Pet, secs: f64| {
+            let (mut signs, mut moved) = (0, 0);
+            for _ in 0..(secs * 30.0) as usize {
+                now += 1.0 / 30.0;
+                moved += pet.update(Mood::Neutral, false, false, None, now, 1.0 / 30.0, true) as usize;
+                signs += !pet.callouts.is_empty() as usize;
+            }
+            (signs, moved)
+        };
+        go(&mut pet, 20.0);
+        assert!(pet.mood == Mood::Sleepy);
+        let (signs, moved) = go(&mut pet, 10.0);
+        assert!(signs > 100 && moved < 150, "{signs} {moved}");
+        pet.quiet = true;
+        go(&mut pet, 3.0);
+        assert_eq!(go(&mut pet, 5.0).0, 0);
+        pet.quiet = false;
+        assert!(go(&mut pet, 10.0).0 > 100);
+    }
 }

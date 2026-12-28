@@ -431,8 +431,8 @@ impl DhtNodes {
         }
         use librqbit::dht::{DhtBuilder, DhtConfig};
         // Where a socket can't be bound to a device, its source address picks the route.
-        let by_address = !(crate::net::DEVICE_BINDING && crate::net::may_bind(&route.id));
-        let device = if route.id == "default" || by_address { None } else { Some(librqbit_dualstack_sockets::BindDevice::new_from_name(&route.id).map_err(|e| e.to_string())?) };
+        let by_address = !crate::net::binds(&route.id);
+        let device = if route.id == "default" || by_address || crate::net::hooked() { None } else { Some(librqbit_dualstack_sockets::BindDevice::new_from_name(&route.id).map_err(|e| e.to_string())?) };
         let stop = CancellationToken::new();
         let config = DhtConfig {
             bind_device: device.as_ref(),
@@ -441,6 +441,10 @@ impl DhtNodes {
             ..Default::default()
         };
         let dht = DhtBuilder::with_config(config).await.map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if route.id != "default" && crate::net::hooked() {
+            hook_udp(dht.listen_addr().port(), &route.id).map_err(|e| e.to_string())?;
+        }
         let node = Arc::new(DhtNode { dht, _stop: stop.drop_guard() });
         // Another torrent may have started one meanwhile: that one is kept.
         let mut nodes = lock(&self.0);
@@ -450,6 +454,23 @@ impl DhtNodes {
         nodes.insert(at, Arc::downgrade(&node));
         Ok(node)
     }
+}
+
+/// Ties the DHT's socket to a network with the hook. The library opens that socket and doesn't
+/// hand it out, so it is looked up here by its port.
+#[cfg(unix)]
+fn hook_udp(port: u16, id: &str) -> std::io::Result<()> {
+    for fd in 0..4096 {
+        let (mut kind, mut address) = (0 as libc::c_int, [0u32; 32]);
+        let (mut kind_len, mut len) = (4 as libc::socklen_t, 128 as libc::socklen_t);
+        // SAFETY: both answers go into buffers of the sizes given; a number that is no socket only fails.
+        let known = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, (&mut kind as *mut libc::c_int).cast(), &mut kind_len) == 0 && libc::getsockname(fd, address.as_mut_ptr().cast(), &mut len) == 0 };
+        // (The port is in the same place for IPv4 and IPv6.)
+        if known && kind == libc::SOCK_DGRAM && len >= 16 && address[0].to_ne_bytes()[2..] == port.to_be_bytes() {
+            return crate::net::hook(fd, id).unwrap_or(Ok(()));
+        }
+    }
+    Err(std::io::ErrorKind::NotFound.into())
 }
 
 // ---- the search ----
@@ -829,6 +850,18 @@ fn answer_body(peers: &[SocketAddr]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_the_librarys_own_socket_by_its_port() {
+        for at in ["127.0.0.1:0", "[::]:0"] {
+            let socket = std::net::UdpSocket::bind(at).unwrap();
+            let port = socket.local_addr().unwrap().port();
+            assert!(hook_udp(port, "default").is_ok(), "{at}");
+            drop(socket);
+            assert!(hook_udp(port, "default").is_err(), "{at}");
+        }
+    }
 
     #[tokio::test]
     async fn a_tracker_cannot_fill_the_memory_with_peers() {

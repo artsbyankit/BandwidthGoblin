@@ -316,6 +316,9 @@ struct Dev {
     frames: u64,
     cpu: f32,
     started: Instant,
+    /// With BG_MEASURE: what the frames were drawn for, and who asked for them.
+    why: std::collections::BTreeMap<&'static str, u64>,
+    causes: std::collections::BTreeMap<String, u64>,
 }
 
 /// The app's own page, which a double click on its logo opens.
@@ -476,6 +479,8 @@ pub struct App {
     last_frame: Instant,
     /// No graphics card (a virtual machine, say): the processor draws every frame.
     no_card: bool,
+    /// When the window was last in front, or something was done in it.
+    touched: f64,
     /// Where the window is and how big, and since when.
     place: ((Option<egui::Rect>, egui::Vec2), Instant),
     dev: Dev,
@@ -672,6 +677,7 @@ impl App {
             dark_applied: None,
             fade: Fade::default(),
             last_frame: Instant::now(),
+            touched: 0.0,
             no_card: cc.wgpu_render_state.as_ref().is_some_and(|r| r.adapter.get_info().device_type == eframe::wgpu::DeviceType::Cpu),
             place: ((None, egui::Vec2::ZERO), Instant::now()),
             dev: Dev {
@@ -684,6 +690,8 @@ impl App {
                 frames: 0,
                 cpu: 0.0,
                 started: Instant::now(),
+                why: Default::default(),
+                causes: Default::default(),
             },
         };
         app.draft = app.settings.clone();
@@ -2344,6 +2352,7 @@ impl App {
                 self.dev.frames as f64 / elapsed,
                 self.dev.cpu / self.dev.frames as f32 * 1000.0
             );
+            println!("drawn for {:?}\nasked by {:#?}", self.dev.why, self.dev.causes);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -2558,6 +2567,11 @@ impl eframe::App for App {
             }
         }
         let mut moving = false;
+        // Another app is in front and nobody has touched this one for a minute.
+        if ctx.input(|i| i.focused || !i.events.is_empty()) {
+            self.touched = now;
+        }
+        self.pet.quiet = now - self.touched > 60.0;
         self.logo_twice(&ctx);
         self.intro_tick();
 
@@ -2607,15 +2621,32 @@ impl eframe::App for App {
         // the engine has news or the cat is due a blink.
         let sit = self.situation();
         let busy = moving || self.flowing() || now < self.anim_until || now < self.rise_until.get();
+        if self.dev.measure.is_some() {
+            for (why, so) in [("panel", moving), ("flow", self.flowing()), ("animation", now < self.anim_until), ("rise", now < self.rise_until.get()), ("none", !busy)] {
+                *self.dev.why.entry(why).or_default() += so as u64;
+            }
+            *self.dev.why.entry(self.pet.stirs(now).unwrap_or("cat still")).or_default() += 1;
+            for cause in ctx.repaint_causes() {
+                *self.dev.causes.entry(cause.to_string()).or_default() += 1;
+            }
+        }
         if busy {
             ctx.request_repaint_after(budget.saturating_sub(self.last_frame.elapsed()));
-        } else if sit == Situation::Empty {
-            // Standby: only the glow's slow colour walk is moving. 20 steps a second is
-            // plenty for a 40-second lap; Performance mode takes 6, as the released app does.
-            ctx.request_repaint_after(Duration::from_secs_f64(if self.settings.performance { 1.0 / 6.0 } else { 0.05 }));
         } else {
-            let idle = if self.settings.performance { 1.0 } else { self.pet.next_event(now).clamp(0.05, 1.0) };
-            ctx.request_repaint_after(Duration::from_secs_f64(idle));
+            let mut next = if sit == Situation::Empty {
+                // Standby: only the glow's slow colour walk is moving. 20 steps a second is plenty for
+                // a 40-second lap, and 4 while nobody has touched the app for a minute.
+                if self.pet.quiet { 0.25 } else if self.settings.performance { 1.0 / 6.0 } else { 0.05 }
+            } else if self.settings.performance {
+                1.0
+            } else {
+                self.pet.next_event(now).clamp(0.05, 1.0)
+            };
+            if self.pet.stirs(now).is_some() {
+                // Only the z's of a sleeping cat are left here: slow enough for half the pace.
+                next = next.min(1.0 / 30.0);
+            }
+            ctx.request_repaint_after(Duration::from_secs_f64(next));
         }
     }
 }

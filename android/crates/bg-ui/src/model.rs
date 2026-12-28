@@ -349,6 +349,22 @@ pub trait Host {
     fn ask_notifications(&mut self) {}
     /// Opens a web page in the phone's browser.
     fn open_url(&mut self, _url: &str) {}
+    /// Opens the phone's folder picker (the app gets access to that one folder only).
+    fn pick_folder(&mut self) {}
+    /// A folder just picked there, once (a value for the folder setting).
+    fn take_picked_folder(&mut self) -> Option<String> {
+        None
+    }
+    /// A download was added to go to `folder` (a picked folder is filled when it finishes).
+    fn download_added(&mut self, _id: Id, _folder: &str) {}
+    /// The share sheet for a download: its saved file once done, its link before.
+    fn share_item(&mut self, item: &Item) {
+        if item.status == St::Done && !item.folder.is_empty() {
+            self.share(&format!("{}/{}", item.folder.trim_end_matches('/'), item.name));
+        } else {
+            self.share(&item.url);
+        }
+    }
     /// The phone's file picker can choose a .torrent file (it comes back like a shared link).
     fn can_pick_torrent(&self) -> bool {
         false
@@ -385,3 +401,6 @@ pub fn is_video(name: &str) -> bool {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     matches!(ext.as_str(), "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "ts" | "3gp")
 }
+
+/// The folder entry that opens the phone's folder picker instead of being a folder.
+pub const PICK_FOLDER: &str = "pick:";

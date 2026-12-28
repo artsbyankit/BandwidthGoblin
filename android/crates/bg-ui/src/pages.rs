@@ -895,6 +895,7 @@ impl SettingsPage {
             prefs.folder.clone()
         };
         let folders = host.folders();
+        let folder_before = prefs.folder.clone();
         // Whether the phone lets the app run without battery limits (Android); None elsewhere.
         let battery = host.battery_unrestricted();
         let mut ask_battery = false;
@@ -1103,6 +1104,11 @@ impl SettingsPage {
             leave = Leave::Back;
         }
         title(ui, &pal, area, "Settings");
+        // "Choose a folder…" opens the phone's picker; the setting stays until one is picked.
+        if prefs.folder == crate::model::PICK_FOLDER {
+            prefs.folder = folder_before;
+            host.pick_folder();
+        }
         if ask_battery {
             host.ask_battery();
         }

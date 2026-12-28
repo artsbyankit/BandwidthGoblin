@@ -232,7 +232,13 @@ impl App {
             .filter(|u| backend.check(u).is_some())
             .map(str::to_owned)
             .collect();
-        let added = links.iter().filter(|u| backend.add(u, true).is_ok()).count();
+        let mut added = 0;
+        for u in &links {
+            if let Ok(id) = backend.add(u, true) {
+                host.download_added(id, &self.prefs.folder);
+                added += 1;
+            }
+        }
         if added == 0 {
             // Nothing that could be added: the sheet says why.
             self.open_sheet(backend, host, Some(text));
@@ -640,6 +646,13 @@ impl App {
             host.leave();
         }
         // Switches tapped on home, saved with the settings.
+        // A folder picked with the phone's picker: the place to save from now on.
+        if let Some(folder) = host.take_picked_folder() {
+            if let Some(sheet) = &mut self.sheet {
+                sheet.set_folder(folder.clone());
+            }
+            self.prefs.folder = folder;
+        }
         if std::mem::take(&mut cx.open_repo) {
             host.open_url(ui::REPO_URL);
         }

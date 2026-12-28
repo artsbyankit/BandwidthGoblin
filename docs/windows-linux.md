@@ -28,7 +28,7 @@ Unpack the zip and start `BandwidthGoblin.exe`:
    renamed with Defender on.
 6. Free space, "Today 8:14 AM" times and a daily data limit follow the computer's own clock.
 7. "Show in folder" selects the file, also with spaces, commas and é in the name.
-8. A torrent whose file names have `:` or `?` in them (see "Known gaps").
+8. A torrent whose file names have `:` or `?` in them: they become `_` on the disk.
 9. Graphics: a normal start, then `$env:WGPU_BACKEND="gl"`, `"vulkan"` and `"dx12"` before
    starting it, and once in a virtual machine or over Remote Desktop with no graphics card.
 
@@ -61,8 +61,6 @@ tar xzf target/bandwidthgoblin-*-linux-*.tar.gz -C ~/.local --strip-components=1
 
 ## Known gaps
 
-- Torrents: the torrent library uses file names as they come. On Windows a torrent with `:` in a
-  name is refused (it could name another drive), and one with `?` or `"` can't be created.
 - Windows: a network with both IPv4 and IPv6 is used over IPv4 only for ordinary downloads.
 - Windows: the exe itself has the plain icon in Explorer; the window has the right one.
 - Names in other scripts than Latin, Greek and Cyrillic use the system's fonts. A letter none of
