@@ -315,7 +315,7 @@ impl NetworksPage {
                     y += (h - 18.0).max(0.0);
                 }
                 y += 28.0;
-                draw::paragraph(&p, l + 4.0, y - 9.0, egui::Align::LEFT, "With a VPN on, downloads may go around it.", 13.0, Weight::Medium, pal.muted, r - l - 8.0);
+                draw::paragraph(&p, l + 4.0, y - 9.0, egui::Align::LEFT, "With a VPN on, every download goes through it.", 13.0, Weight::Medium, pal.muted, r - l - 8.0);
             });
         // The bottom edge, as on the list: a progressive blur that eases off at the end.
         let offset = out.state.clamped_offset().y;
@@ -861,6 +861,9 @@ pub struct SettingsPage {
     /// when it opens or the section changes.
     last_drawn: u64,
     last_section: usize,
+    /// The debug app: logs can be shared (Host::share_logs).
+    has_logs: bool,
+    share_logs: bool,
 }
 
 impl SettingsPage {
@@ -904,6 +907,7 @@ impl SettingsPage {
         let mut ask_battery = false;
         let notes_allowed = host.notifications_allowed();
         let mut ask_notes = false;
+        self.has_logs = host.has_logs();
 
         if wide {
             // The section list, with a soft pill gliding to the one picked.
@@ -1118,6 +1122,9 @@ impl SettingsPage {
         if ask_notes {
             host.ask_notifications();
         }
+        if std::mem::take(&mut self.share_logs) {
+            host.share_logs();
+        }
         leave
     }
 
@@ -1293,6 +1300,17 @@ impl SettingsPage {
                     prefs.shared = [Shared::Ask, Shared::JustAdd, Shared::AddAndTell][i];
                 }
                 y += 24.0 + h + 12.0;
+                // Joined with the choice above: that one says whether a shared link opens the
+                // sheet; this one, whether the sheet then starts it by itself.
+                label(y, "Start links by themselves");
+                let secs = [0u8, 2, 3, 5];
+                let current = secs.iter().position(|s| *s == prefs.auto_start).unwrap_or(0);
+                let (picked, h) = ui::choice(ui, &pal, pos2(l, y + 24.0), &["Off", "2 s", "3 s", "5 s"], current, w, "auto-start", motion);
+                if let Some(i) = picked {
+                    prefs.auto_start = secs[i];
+                }
+                y += 24.0 + h + 6.0;
+                y += draw::paragraph(&p, l + 4.0, y, egui::Align::LEFT, "A link you paste or share starts after a short countdown in the download sheet. Touch anything to stop it. Big files, torrents and links opened from web pages always wait for a tap.", 12.0, Weight::Medium, pal.muted, w - 8.0) + 14.0;
                 toggle(
                     ui,
                     &mut y,
@@ -1490,6 +1508,21 @@ impl SettingsPage {
                     }
                     y += 56.0;
                 }
+                // The debug app: its logs, to send for a link that doesn't work.
+                if self.has_logs {
+                    let row = Rect::from_min_max(pos2(l, y), pos2(r, y + 56.0));
+                    let resp = ui.interact(row, ui.make_persistent_id("share-logs"), Sense::click());
+                    let start = ui::mark(ui);
+                    draw::text(&p, pos2(l + 4.0, row.center().y - 9.0), Align2::LEFT_CENTER, "Share logs", 15.0, Weight::Medium, pal.ink);
+                    draw::text(&p, pos2(l + 4.0, row.center().y + 10.0), Align2::LEFT_CENTER, "Beta · links shortened, no cookies or tokens", 12.0, Weight::Medium, pal.muted);
+                    draw::text(&p, pos2(r - 8.0, row.center().y), Align2::RIGHT_CENTER, "›", 22.0, Weight::Medium, pal.muted);
+                    ui::shrink_since(ui, start, row.center(), ui::press(ui, &resp, motion));
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Share logs"));
+                    if resp.clicked() {
+                        self.share_logs = true;
+                    }
+                    y += 56.0;
+                }
                 toggle(
                     ui,
                     &mut y,
@@ -1545,7 +1578,7 @@ impl SettingsPage {
                     }
                     y += (30.0 + sub_h + 10.0).max(60.0);
                 }
-                y += 4.0 + draw::paragraph(&p, l + 4.0, y, egui::Align::LEFT, "With a VPN on, downloads may go around it: each one goes out over a network of its own.", 12.0, Weight::Medium, pal.muted, w - 8.0) + 10.0;
+                y += 4.0 + draw::paragraph(&p, l + 4.0, y, egui::Align::LEFT, "With a VPN on, every download goes through it, and the other networks wait until it is off.", 12.0, Weight::Medium, pal.muted, w - 8.0) + 10.0;
             }
             _ => {
                 draw::text(

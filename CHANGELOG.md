@@ -1,5 +1,21 @@
 # What changed
 
+## 2.1.4
+
+TikTok, a fix for VPNs on Android, and a guide in plain words. Your list and settings are kept.
+
+- **Android with a VPN: please update.** Version 2.1.3 and earlier could send some connections around the VPN,
+  over Wi-Fi or mobile data. Now everything goes through the VPN while it is on.
+- **TikTok.** The app reads TikTok's pages as they are now. Where TikTok is blocked, turn on a VPN first. When a link
+  doesn't work, the app says why: blocked where you are, a sign-in is needed, the short link has expired, or TikTok
+  wants to check that a person is asking.
+- **A guide** in plain words, for the phone and the computer: [docs/guide.md](docs/guide.md).
+- **Android: links that start by themselves.** Choose 2, 3 or 5 seconds in Settings, and a link you share or paste
+  starts after that time. Touch the screen to make it wait, or tap "Started · Undo". It still asks first for torrents,
+  files over 1 GB, too little room and the like. Off unless you switch it on.
+- Android: "Download with BandwidthGoblin" stands at the top of the share menu.
+- Linux: two libraries that talk to the desktop are updated, after security notices about them.
+
 ## 2.1.3
 
 Downloads sorted into folders, more people for torrents, and fixes for every system. Your list and settings are kept.

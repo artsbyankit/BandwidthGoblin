@@ -307,6 +307,36 @@ fn a_paused_torrent_carries_on_in_its_own_folder() {
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
 
+/// A VPN that comes on is the only network then. This one leads nowhere, so whatever still arrives,
+/// or still reaches the tracker, went around it.
+#[test]
+fn nothing_of_a_torrent_goes_around_a_vpn() {
+    let swarm = swarm();
+    let engine = engine(swarm.dir.path());
+    let own: Vec<Network> = engine.networks().into_iter().map(|n| n.network).collect();
+    let vpn = vec![Network { id: "utun99".into(), label: bandwidthgoblin_core::net::VPN.into(), kind: NetworkKind::Other, address: Ipv4Addr::new(10, 99, 0, 2).into() }];
+    let heard = || swarm.said.lock().unwrap().len();
+    engine.set_networks(vpn.clone());
+    engine.set_speed_limit(Some(300_000));
+    let id = engine.add(&swarm.link).unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!((heard(), engine.download(id).unwrap().downloaded_bytes), (0, 0), "with the VPN on from the start");
+    assert_eq!(engine.download(id).unwrap().status, Status::Downloading);
+    // Off, it begins by itself.
+    engine.set_networks(own.clone());
+    until("some of it", || engine.download(id).unwrap().downloaded_bytes > 400_000);
+    // On halfway.
+    engine.set_networks(vpn);
+    std::thread::sleep(Duration::from_millis(700));
+    let then = (heard(), engine.download(id).unwrap().downloaded_bytes, engine.networks().iter().map(|n| n.session_bytes).sum::<u64>());
+    engine.set_speed_limit(None);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!((heard(), engine.download(id).unwrap().downloaded_bytes, engine.networks().iter().map(|n| n.session_bytes).sum::<u64>()), then, "with the VPN on halfway");
+    engine.set_networks(own);
+    until("the download", || engine.download(id).unwrap().status == Status::Completed);
+    assert!(std::fs::read(swarm.dir.path().join("got/film.bin")).unwrap() == swarm.data);
+}
+
 #[test]
 fn stops_when_done_unless_told_to_seed() {
     let swarm = swarm();

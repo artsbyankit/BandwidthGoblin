@@ -56,6 +56,10 @@ pub struct Prefs {
     pub perm_answered: u32,
     /// After a Skip, the page came back once at a first long download.
     pub perm_reasked: bool,
+    /// Links start by themselves after this many seconds in the download sheet (0: off).
+    pub auto_start: u8,
+    /// The beta's own defaults were set once (auto start on).
+    pub beta_set: bool,
     pub nets: NetPrefs,
     /// Lines this version doesn't know (from a newer one): kept and written back as they were.
     pub extra: Vec<String>,
@@ -86,6 +90,8 @@ impl Default for Prefs {
             extension_linked: false,
             perm_answered: 0,
             perm_reasked: false,
+            auto_start: 0,
+            beta_set: false,
             nets: NetPrefs::default(),
             extra: Vec::new(),
         }
@@ -120,8 +126,8 @@ fn unesc(s: &str) -> String {
 
 /// Whether this version knows a key (others are kept for the version that wrote them).
 fn known(key: &str) -> bool {
-    const KEYS: [&str; 22] = [
-        "theme", "folder", "at_once", "shared", "cancel_without_asking", "detailed", "performance", "quality", "av1", "subtitles", "sound_only", "sound", "seeding", "open_torrents", "mobile_data", "notifications", "background", "settings_opens", "extension_linked", "saver_pause", "perm_answered", "perm_reasked",
+    const KEYS: [&str; 24] = [
+        "theme", "folder", "at_once", "shared", "cancel_without_asking", "detailed", "performance", "quality", "av1", "subtitles", "sound_only", "sound", "seeding", "open_torrents", "mobile_data", "notifications", "background", "settings_opens", "extension_linked", "saver_pause", "perm_answered", "perm_reasked", "auto_start", "beta_set",
     ];
     KEYS.contains(&key) || key.strip_prefix("net.").and_then(|r| r.rsplit_once('.')).is_some_and(|(_, f)| matches!(f, "name" | "icon" | "speed" | "cap" | "capmb" | "off"))
 }
@@ -135,11 +141,11 @@ impl Prefs {
         // Not settings: what the app has learned (the extension is set up, Settings was seen).
         let (opens, linked) = (self.settings_opens, self.extension_linked);
         // (What the user answered about permissions isn't a setting either.)
-        let (answered, reasked) = (self.perm_answered, self.perm_reasked);
+        let (answered, reasked, beta_set) = (self.perm_answered, self.perm_reasked, self.beta_set);
         // "Use mobile data too" stays as it was, for the same reason as the data limits: it
         // stands for money, and a reset must not switch mobile data back on.
         let mobile_data = self.mobile_data;
-        *self = Prefs { nets, extra, settings_opens: opens, extension_linked: linked, mobile_data, perm_answered: answered, perm_reasked: reasked, ..Prefs::default() };
+        *self = Prefs { nets, extra, settings_opens: opens, extension_linked: linked, mobile_data, perm_answered: answered, perm_reasked: reasked, beta_set, ..Prefs::default() };
     }
 
     pub fn max_height(&self) -> Option<u32> {
@@ -185,6 +191,8 @@ impl Prefs {
             format!("extension_linked={}", b(self.extension_linked)),
             format!("perm_answered={}", self.perm_answered),
             format!("perm_reasked={}", b(self.perm_reasked)),
+            format!("auto_start={}", self.auto_start),
+            format!("beta_set={}", b(self.beta_set)),
         ];
         let mut nets: Vec<String> = Vec::new();
         // A name left blank is no name: not saved.
@@ -295,6 +303,8 @@ impl Prefs {
             "extension_linked" => put!(self.extension_linked, flag(v)),
             "perm_answered" => put!(self.perm_answered, v.parse().ok().filter(|n| *n < 1000)),
             "perm_reasked" => put!(self.perm_reasked, flag(v)),
+            "auto_start" => put!(self.auto_start, v.parse().ok().filter(|n| [0u8, 2, 3, 5].contains(n))),
+            "beta_set" => put!(self.beta_set, flag(v)),
             _ => {
                 let Some(rest) = key.strip_prefix("net.") else {
                     return false;

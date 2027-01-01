@@ -364,6 +364,20 @@ pub(crate) fn inside(url: &url::Url) -> bool {
     }
 }
 
+/// A link as it may stand in a log: without what follows the "?", where keys and names are.
+pub(crate) fn bare(link: &str) -> &str {
+    let end = link.find(['?', '#']).unwrap_or(link.len());
+    // (A name and password before the host are left out with the whole of it.)
+    if link[..end].contains('@') && url::Url::parse(link).is_ok_and(|u| !u.username().is_empty() || u.password().is_some()) { "(a link with a sign-in)" } else { &link[..end] }
+}
+
+/// The request for a file. TikTok's file servers may want to hear which site it is from, as they
+/// do from any page that shows it (yt-dlp always says it).
+pub(crate) fn file(client: &reqwest::Client, link: &str) -> reqwest::RequestBuilder {
+    let request = client.get(link);
+    if crate::folders::site(link) == Some("TikTok") { request.header(reqwest::header::REFERER, "https://www.tiktok.com/") } else { request }
+}
+
 fn builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
@@ -588,6 +602,25 @@ mod tests {
             assert!(!leads("http://192.168.1.20/", inside), "{inside}");
         }
         assert!(!leads("https://example.com/", "https://cdn.example.net/"));
+    }
+
+    /// Link lookups, titles and pictures all ask through a client made here.
+    #[tokio::test]
+    async fn a_lookup_does_not_leave_another_way_when_its_network_is_gone() {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let link = format!("http://{}/", listener.local_addr().unwrap());
+        let vpn = Network { id: "utun99".into(), label: VPN.into(), kind: NetworkKind::Other, address: std::net::Ipv4Addr::new(10, 99, 0, 2).into() };
+        for client in [client_for(Some(&vpn)), preview_client(Some(&vpn))].into_iter().flatten() {
+            assert!(client.get(&link).timeout(Duration::from_secs(5)).send().await.is_err());
+        }
+        assert!(tokio::time::timeout(Duration::from_millis(200), listener.accept()).await.is_err(), "somebody came");
+    }
+
+    #[test]
+    fn a_log_says_nothing_private_about_a_link() {
+        assert_eq!(bare("https://a.example/v/1?token=secret#name"), "https://a.example/v/1");
+        assert_eq!(bare("https://www.tiktok.com/@someone/video/7"), "https://www.tiktok.com/@someone/video/7");
+        assert!(!bare("https://me:secret@a.example/x").contains("secret"));
     }
 
     #[test]

@@ -19,7 +19,35 @@ mod theme;
 
 use eframe::egui;
 
+/// BG_LOG=file writes down what the engine says it does (see its `log` lines), for test builds.
+#[cfg(debug_assertions)]
+struct LogFile(std::sync::Mutex<std::fs::File>);
+
+#[cfg(debug_assertions)]
+impl log::Log for LogFile {
+    fn enabled(&self, about: &log::Metadata) -> bool {
+        about.target().starts_with("bandwidthgoblin")
+    }
+    fn log(&self, record: &log::Record) {
+        use std::io::Write;
+        if self.enabled(record.metadata()) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+            let (secs, ms) = (now / 1000 % 86400, now % 1000);
+            let mut file = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = writeln!(file, "{:02}:{:02}:{:02}.{ms:03} UTC {:5} {} {}", secs / 3600, secs / 60 % 60, secs % 60, record.level(), record.target().trim_start_matches("bandwidthgoblin_core::"), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 fn main() -> eframe::Result {
+    #[cfg(debug_assertions)]
+    if let Some(file) = dev_text("BG_LOG").and_then(|to| std::fs::File::options().create(true).append(true).open(to).ok()) {
+        if log::set_boxed_logger(Box::new(LogFile(std::sync::Mutex::new(file)))).is_ok() {
+            log::set_max_level(log::LevelFilter::Debug);
+            log::info!("BandwidthGoblin {} starts", env!("CARGO_PKG_VERSION"));
+        }
+    }
     // BG_SIZE=1280x720 opens the window at that size (for checking layouts).
     let size = dev_text("BG_SIZE")
         .and_then(|v| v.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?])))

@@ -22,6 +22,9 @@ export JAVA_HOME="${JAVA_HOME:-$(ls -d "$HOME"/Library/Java/jdk-17*/Contents/Hom
 export ANDROID_HOME="$SDK"
 export ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-$(ls -d "$SDK"/ndk/* | sort | tail -1)}"
 export ANDROID_NDK_HOME="$ANDROID_NDK_ROOT"
+NAME=BandwidthGoblin-android.apk
+# Test-only switches are read at compile time: never from the shell into a release build.
+unset BG_DEBUG_APP BG_LOG BG_MOVE_EXIT BG_MOVE_FAIL
 if [ "$1" = --debug ]; then
   PROFILE=debug; FLAG=
   KEY="$HOME/.android/debug.keystore"; PASS=android
@@ -55,15 +58,18 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 sed -e 's|<application |<application android:allowBackup="false" android:dataExtractionRules="@xml/no_backup" android:extractNativeLibs="false" |' \
   -e 's|<application |<queries><package android:name="app.ketchi"/><package android:name="org.mozilla.firefox"/><package android:name="org.mozilla.firefox_beta"/><package android:name="org.mozilla.fenix"/></queries><application |' \
+  -e 's|</activity>|<meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/></activity>|' \
   -e 's|</application>|<service android:name="io.github.artsbyankit.bandwidthgoblin.Service" android:exported="false" android:foregroundServiceType="dataSync"/></application>|' \
   "$OUT/AndroidManifest.xml" > "$WORK/AndroidManifest.xml"
 grep -q 'allowBackup="false"' "$WORK/AndroidManifest.xml"
 grep -q '<package android:name="app.ketchi"/>' "$WORK/AndroidManifest.xml"
 grep -q 'foregroundServiceType="dataSync"' "$WORK/AndroidManifest.xml"
+grep -q 'android:resource="@xml/shortcuts"' "$WORK/AndroidManifest.xml"
 grep -q 'android:hasCode="true"' "$WORK/AndroidManifest.xml"
+cp -R crates/bg-android/res "$WORK/res"
 mkdir "$WORK/assets"
 cp ../LICENSE THIRD-PARTY-LICENSES.txt assets/fonts/Inter-OFL.txt "$WORK/assets/"
-"$BT/aapt" package -f -A "$WORK/assets" -M "$WORK/AndroidManifest.xml" -S crates/bg-android/res \
+"$BT/aapt" package -f -A "$WORK/assets" -M "$WORK/AndroidManifest.xml" -S "$WORK/res" \
   -I "$SDK/platforms/android-35/android.jar" -F "$WORK/base.apk"
 mkdir -p "$WORK/lib/arm64-v8a"
 cp "$SO" "$WORK/lib/arm64-v8a/"
@@ -71,11 +77,11 @@ cargo run -q --release -p bg-dex -- "$WORK/classes.dex"
 "$BT/dexdump" "$WORK/classes.dex" > /dev/null
 (cd "$WORK" && zip -q -0 base.apk lib/arm64-v8a/libbg_android.so && zip -q base.apk classes.dex)
 "$BT/zipalign" -f -P 16 4 "$WORK/base.apk" "$WORK/aligned.apk"
-"$BT/apksigner" sign --ks "$KEY" --ks-pass "pass:$PASS" --out "$OUT/BandwidthGoblin-android.apk" "$WORK/aligned.apk"
-rm -f "$OUT/BandwidthGoblin-android.apk.idsig"
-"$BT/zipalign" -c -P 16 4 "$OUT/BandwidthGoblin-android.apk"
+"$BT/apksigner" sign --ks "$KEY" --ks-pass "pass:$PASS" --out "$OUT/$NAME" "$WORK/aligned.apk"
+rm -f "$OUT/$NAME.idsig"
+"$BT/zipalign" -c -P 16 4 "$OUT/$NAME"
 # The SHA-256 checksum, published beside the download so anyone can check their copy is the
 # exact file (same line format as `shasum -a 256`, so `shasum -a 256 -c` verifies it).
-(cd "$OUT" && shasum -a 256 BandwidthGoblin-android.apk > BandwidthGoblin-android.apk.sha256)
-cat "$OUT/BandwidthGoblin-android.apk.sha256"
-echo "$OUT/BandwidthGoblin-android.apk"
+(cd "$OUT" && shasum -a 256 "$NAME" > "$NAME.sha256")
+cat "$OUT/$NAME.sha256"
+echo "$OUT/$NAME"

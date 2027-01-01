@@ -240,6 +240,31 @@ impl Backend for CoreBackend {
         Ok(id)
     }
 
+    fn may_start(&mut self, url: &str, choices: &bg_ui::model::Choices) -> bg_ui::model::StartCheck {
+        use bandwidthgoblin_core::{Start, Why};
+        use bg_ui::model::StartCheck;
+        let video = choices.video.map(|(quality, sound_only)| {
+            let mut p = self.prefs.clone();
+            p.quality = quality.min(3);
+            p.sound_only = sound_only;
+            video_prefs(&p)
+        });
+        let networks = choices.networks.as_ref().map(|ids| ids.iter().flat_map(|id| self.group(id)).collect::<Vec<String>>());
+        let free = free_bytes(&self.engine.download_dir());
+        match self.engine.may_start(url.trim(), &bandwidthgoblin_core::Choices { networks, video }, free) {
+            Start::Looking => StartCheck::Looking,
+            Start::Yes => StartCheck::Yes,
+            Start::Ask(why) => {
+                // A data limit is named as the screens name the network.
+                let name = match &why {
+                    Why::DataLimit(id) => self.engine.networks().iter().find(|n| &n.network.id == id).map(|n| n.network.label.clone()).unwrap_or_else(|| id.clone()),
+                    _ => String::new(),
+                };
+                StartCheck::Ask(why.line(&name))
+            }
+        }
+    }
+
     fn pause(&mut self, id: Id) {
         self.engine.pause(id);
     }
@@ -675,4 +700,23 @@ const MB: u64 = 1 << 20;
 /// can tell, and switching it off would leave every download waiting.
 fn is_mobile(n: &bandwidthgoblin_core::NetworkView) -> bool {
     matches!(n.network.kind, NetworkKind::Bridge | NetworkKind::Other) && n.network.label != bandwidthgoblin_core::net::VPN
+}
+
+/// Bytes free for this app where `dir` is (the nearest folder that exists), if the system says.
+#[cfg(unix)]
+fn free_bytes(dir: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut d = dir;
+    while !d.exists() {
+        d = d.parent()?;
+    }
+    let c = std::ffi::CString::new(d.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid C string and a zeroed struct for the result.
+    (unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0).then(|| st.f_bavail as u64 * st.f_frsize as u64)
+}
+
+#[cfg(not(unix))]
+fn free_bytes(_dir: &std::path::Path) -> Option<u64> {
+    None
 }

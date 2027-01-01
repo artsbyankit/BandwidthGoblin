@@ -17,7 +17,11 @@ use jni::{JNIEnv, JavaVM, NativeMethod};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-pub const PKG: &str = "io.github.artsbyankit.bandwidthgoblin";
+/// The app id: the debug app has its own, so it sits beside the signed app.
+pub const PKG: &str = match option_env!("BG_DEBUG_APP") {
+    Some(_) => "io.github.artsbyankit.bandwidthgoblin.debug",
+    None => "io.github.artsbyankit.bandwidthgoblin",
+};
 const SERVICE: &str = "io.github.artsbyankit.bandwidthgoblin.Service";
 const MAIN: &str = "io.github.artsbyankit.bandwidthgoblin.Main";
 const NOTIFICATION_ID: i32 = 1;

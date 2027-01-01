@@ -18,6 +18,7 @@
 <p align="center">
   <a href="https://github.com/artsbyankit/BandwidthGoblin/releases/latest">This version's page</a> ·
   <a href="#check-a-download">Checksums</a> ·
+  <a href="docs/guide.md"><b>How to use it</b></a> ·
   <a href="STATUS.md"><b>What works and what doesn't yet</b></a> ·
   <a href="CHANGELOG.md">What changed</a> ·
   <a href="ROADMAP.md">What comes next</a> ·
@@ -29,6 +30,12 @@
 </p>
 
 <p align="center"><img src="assets/screenshot.png" width="820" alt="Two torrents and a YouTube video downloading"></p>
+
+## How to use it
+
+<p align="center"><a href="docs/guide.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/guide-steps-dark.svg"><img src="assets/guide-steps.svg" width="820" alt="Three steps: tap Share, pick BandwidthGoblin, tap Download now"></picture></a></p>
+
+On a computer, copy a link and paste it into the app. The **[guide](docs/guide.md)** shows the rest in plain words: how to make downloads faster, save mobile data, keep only the sound, and find your files.
 
 ## New: BandwidthGoblin for Android
 

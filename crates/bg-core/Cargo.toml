@@ -21,6 +21,8 @@ librqbit-utp = "0.7"
 if-addrs = "0.16"
 percent-encoding = "2"
 url = "2"
+# What each look at a site came to. Nothing is written unless the app sets up a place for it.
+log = "0.4"
 symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4"] }
 rusty_mp3 = "1.8"
 # The small picture of a link's preview.

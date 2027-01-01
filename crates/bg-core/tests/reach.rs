@@ -257,6 +257,17 @@ fn others_can_connect_only_with_a_yes_and_while_a_torrent_runs() {
     wanting.set_reachable(true);
     until("the port to be back", || router.ports().len() == 2 && wants.told.load(Ordering::SeqCst) == router.ports()[0].1);
 
+    // A VPN comes on: the port at home is closed, and none is asked for around the VPN.
+    let own: Vec<Network> = wanting.networks().into_iter().map(|n| n.network).collect();
+    wanting.set_networks(vec![Network { id: "utun99".into(), label: bandwidthgoblin_core::net::VPN.into(), kind: NetworkKind::Other, address: Ipv4Addr::new(10, 99, 0, 2).into() }]);
+    until("the port at home to be closed", || router.ports().is_empty());
+    wants.told.store(0, Ordering::SeqCst);
+    let leases = router.leases.lock().unwrap().len();
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!((router.ports().len(), router.leases.lock().unwrap().len(), wants.told.load(Ordering::SeqCst)), (0, leases, 0));
+    wanting.set_networks(own);
+    until("the port to be back after the VPN", || router.ports().len() == 2 && wants.told.load(Ordering::SeqCst) == router.ports()[0].1);
+
     // Another copy of the app gets the file, and is told where the first can be reached.
     let (has, sharing) = (tracker(), engine(&at("shares")));
     has.peer.store(source, Ordering::SeqCst);

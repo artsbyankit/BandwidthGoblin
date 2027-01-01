@@ -39,7 +39,7 @@ pub(crate) fn tidy(file: &Path) {
 }
 
 /// The site a link is from: by the post or video it names, or by where that site keeps its files.
-fn site(link: &str) -> Option<&'static str> {
+pub(crate) fn site(link: &str) -> Option<&'static str> {
     // The further files of a post carry the post they are from.
     let post = crate::engine::post_of(link);
     let link = post.as_deref().unwrap_or(link);

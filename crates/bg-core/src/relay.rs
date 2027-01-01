@@ -230,6 +230,7 @@ async fn serve(mut client: TcpStream, shared: Arc<Shared>, limit: Arc<SpeedLimit
         return Err(bad("peer unreachable"));
     };
     client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+    log::debug!("connected to a torrent's peer over {}", route.id);
     let live = Live(shared.clone(), shared.next.fetch_add(1, Ordering::Relaxed));
     let end = CancellationToken::new();
     shared.live.lock().unwrap_or_else(|e| e.into_inner()).insert(live.1, end.clone());

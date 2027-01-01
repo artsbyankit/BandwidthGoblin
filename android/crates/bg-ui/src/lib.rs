@@ -16,6 +16,7 @@ pub mod link;
 pub mod model;
 pub mod pages;
 pub mod perms;
+pub mod redact;
 pub mod pet;
 pub mod prefs;
 pub mod sheet;
@@ -166,6 +167,8 @@ pub struct App {
     pending: Option<prefs::Prefs>,
     pending_at: f64,
     pub settings_page: pages::SettingsPage,
+    /// Downloads the countdown just started: the note undoes them when tapped.
+    undo: Option<Vec<model::Id>>,
     pub perms_page: perms::PermsPage,
     /// The start's permissions check has run this launch.
     perms_checked: bool,
@@ -210,6 +213,7 @@ impl App {
             notice: None,
             pending_at: 0.0,
             settings_page: pages::SettingsPage::default(),
+            undo: None,
             perms_page: perms::PermsPage::default(),
             perms_checked: false,
             shade: None,
@@ -231,8 +235,11 @@ impl App {
 
     fn take_shared(&mut self, text: &str, backend: &mut dyn Backend, host: &mut dyn Host, now: f64) {
         use prefs::Shared;
-        if self.prefs.shared == Shared::Ask || host.shared_must_ask() {
-            self.open_sheet(backend, host, Some(text));
+        // Opened from a web page or another app (not shared by the user): the sheet asks, and never
+        // starts it by itself.
+        let must_ask = host.shared_must_ask();
+        if self.prefs.shared == Shared::Ask || must_ask {
+            self.sheet = Some(sheet::Sheet::open_as(backend, host, Some(text), &self.prefs, !must_ask));
             return;
         }
         let links: Vec<String> = link::find_all(text)
@@ -288,6 +295,12 @@ impl App {
         if self.saved.is_none() {
             if let Some(dir) = host.data_dir() {
                 self.prefs = prefs::Prefs::load(&dir);
+                // The beta (the app with logs) tries new things first: "Start links by
+                // themselves" on, once; the user can turn it off in Settings.
+                if host.has_logs() && !self.prefs.beta_set {
+                    self.prefs.beta_set = true;
+                    self.prefs.auto_start = 2;
+                }
                 self.saved = Some(self.prefs.clone());
             }
         }
@@ -630,7 +643,14 @@ impl App {
         if let Some(s) = &mut self.sheet {
             match s.frame(ui, &mut cx, backend, host, &mut self.prefs) {
                 sheet::Out::Stay => {}
-                sheet::Out::Closed => self.sheet = None,
+                sheet::Out::Closed => {
+                    // Started by the countdown: a note that undoes it when tapped.
+                    if !s.auto_added.is_empty() {
+                        self.undo = Some(std::mem::take(&mut s.auto_added));
+                        self.notice = Some(("Started · Undo".to_owned(), now));
+                    }
+                    self.sheet = None;
+                }
             }
         }
 
@@ -646,6 +666,7 @@ impl App {
             let age = (now - *at) as f32;
             if age > 3.3 {
                 self.notice = None;
+                self.undo = None;
             } else {
                 let k = if cx.motion { (age / 0.2).min(1.0).min((3.3 - age) / 0.3) } else { 1.0 };
                 let p = ui.painter();
@@ -665,6 +686,16 @@ impl App {
                 p.rect_filled(pill, 22.0, pal.ink.gamma_multiply(k));
                 p.galley(egui::pos2(pill.center().x, pill.center().y - g.rect.height() / 2.0), g, pal.bg.gamma_multiply(k));
                 cx.busy = true;
+                if self.undo.is_some() {
+                    let resp = ui.interact(pill, ui.make_persistent_id("notice-undo"), egui::Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Undo"));
+                    if resp.clicked() {
+                        for id in self.undo.take().unwrap_or_default() {
+                            backend.remove(id, true);
+                        }
+                        self.notice = Some(("Removed".to_owned(), now));
+                    }
+                }
             }
         }
         // Something the phone has to say (a file that is gone, no app to open it).
@@ -1013,5 +1044,138 @@ mod tests {
                 frame(&mut app, &mut backend, &mut host, t, vec![]);
             }
         }
+    }
+
+    /// Runs the app for `secs` at 30 frames a second; `touch_at` presses the screen centre once.
+    fn run_for(ctx: &egui::Context, app: &mut App, backend: &mut demo::Demo, t: &mut f64, secs: f64, touch_at: Option<f64>, size: egui::Vec2) {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
+        let end = *t + secs;
+        let mut touched = false;
+        while *t < end {
+            *t += 1.0 / 30.0;
+            let mut events = vec![];
+            if let Some(at) = touch_at.filter(|a| !touched && *t >= *a) {
+                let _ = at;
+                touched = true;
+                let pos = pos2(size.x / 2.0, size.y * 0.55);
+                events = vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }];
+            }
+            let input = egui::RawInput { time: Some(*t), screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui, Platform { inset_top: 24.0, inset_bottom: 16.0, ..Default::default() }, backend, &mut model::NoHost));
+            out.textures_delta.clear();
+        }
+    }
+
+    /// "Start links by themselves": a shared link starts after the countdown and the note undoes
+    /// it; a touch stops the countdown; links opened from elsewhere and torrents wait for a tap.
+    #[test]
+    fn links_start_by_themselves_after_the_countdown() {
+        let link = "https://example.com/files/countdown-test.mp4";
+        for size in [egui::vec2(412.0, 915.0), egui::vec2(1280.0, 800.0)] {
+            // Starts by itself.
+            let ctx = egui::Context::default();
+            let mut app = App::new();
+            app.prefs.auto_start = 2;
+            let mut backend = demo::Demo::new();
+            let before = backend.items().len();
+            let mut t = 0.0;
+            run_for(&ctx, &mut app, &mut backend, &mut t, 1.0, None, size);
+            app.open_sheet(&backend, &mut model::NoHost, Some(link));
+            run_for(&ctx, &mut app, &mut backend, &mut t, 1.0, None, size);
+            assert!(app.sheet.is_some(), "still counting after 1 s ({size:?})");
+            run_for(&ctx, &mut app, &mut backend, &mut t, 2.0, None, size);
+            assert!(app.sheet.is_none(), "closed after the countdown ({size:?})");
+            assert_eq!(backend.items().len(), before + 1, "added ({size:?})");
+            assert!(app.notice.as_ref().is_some_and(|(n, _)| n.contains("Undo")));
+            // The note undoes it.
+            let pill = pos2(size.x / 2.0, size.y - 16.0 - 100.0);
+            let press = |pressed| egui::Event::PointerButton { pos: pill, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for (dt, ev) in [(0.03, vec![egui::Event::PointerMoved(pill), press(true)]), (0.05, vec![press(false)])] {
+                t += dt;
+                let input = egui::RawInput { time: Some(t), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), events: ev, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.frame(ui, Platform { inset_top: 24.0, inset_bottom: 16.0, ..Default::default() }, &mut backend, &mut model::NoHost));
+                out.textures_delta.clear();
+            }
+            assert_eq!(backend.items().len(), before, "undone ({size:?})");
+
+            // A touch stops it.
+            let ctx = egui::Context::default();
+            let mut app = App::new();
+            app.prefs.auto_start = 2;
+            let mut backend = demo::Demo::new();
+            let mut t = 0.0;
+            run_for(&ctx, &mut app, &mut backend, &mut t, 1.0, None, size);
+            app.open_sheet(&backend, &mut model::NoHost, Some(link));
+            let at = t + 0.6;
+            run_for(&ctx, &mut app, &mut backend, &mut t, 4.0, Some(at), size);
+            assert!(app.sheet.is_some(), "a touch keeps it waiting ({size:?})");
+            assert_eq!(backend.items().len(), before, "nothing added ({size:?})");
+
+            // Opened from a web page or another app: never by itself.
+            let ctx = egui::Context::default();
+            let mut app = App::new();
+            app.prefs.auto_start = 2;
+            let mut backend = demo::Demo::new();
+            let mut t = 0.0;
+            run_for(&ctx, &mut app, &mut backend, &mut t, 1.0, None, size);
+            app.sheet = Some(sheet::Sheet::open_as(&backend, &mut model::NoHost, Some(link), &app.prefs, false));
+            run_for(&ctx, &mut app, &mut backend, &mut t, 4.0, None, size);
+            assert!(app.sheet.is_some() && backend.items().len() == before, "opened from elsewhere waits ({size:?})");
+
+            // Off: waits.
+            let ctx = egui::Context::default();
+            let mut app = App::new();
+            let mut backend = demo::Demo::new();
+            let mut t = 0.0;
+            run_for(&ctx, &mut app, &mut backend, &mut t, 1.0, None, size);
+            app.open_sheet(&backend, &mut model::NoHost, Some(link));
+            run_for(&ctx, &mut app, &mut backend, &mut t, 6.0, None, size);
+            assert!(app.sheet.is_some(), "off by default ({size:?})");
+        }
+    }
+
+    /// Torrents and several links at once wait for a tap even with the countdown on.
+    #[test]
+    fn torrents_and_several_links_ask() {
+        let size = egui::vec2(412.0, 915.0);
+        for text in ["magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel", "https://example.com/a.mp4 https://example.com/b.mp4"] {
+            let ctx = egui::Context::default();
+            let mut app = App::new();
+            app.prefs.auto_start = 2;
+            let mut backend = demo::Demo::new();
+            let before = backend.items().len();
+            let mut t = 0.0;
+            run_for(&ctx, &mut app, &mut backend, &mut t, 1.0, None, size);
+            app.open_sheet(&backend, &mut model::NoHost, Some(text));
+            run_for(&ctx, &mut app, &mut backend, &mut t, 5.0, None, size);
+            assert!(app.sheet.is_some(), "waits for a tap: {text}");
+            assert_eq!(backend.items().len(), before, "nothing added: {text}");
+        }
+    }
+
+    /// A link the clipboard filled in by itself (the user opened New download) never counts down:
+    /// only one shared or pasted does.
+    #[test]
+    fn a_link_from_the_clipboard_alone_waits() {
+        struct Clip;
+        impl model::Host for Clip {
+            fn read_clipboard(&mut self) -> Option<String> {
+                Some("https://example.com/files/clip.mp4".to_owned())
+            }
+            fn write_clipboard(&mut self, _text: &str) {}
+        }
+        let size = egui::vec2(412.0, 915.0);
+        let ctx = egui::Context::default();
+        let mut app = App::new();
+        app.prefs.auto_start = 2;
+        let mut backend = demo::Demo::new();
+        let before = backend.items().len();
+        let mut t = 0.0;
+        run_for(&ctx, &mut app, &mut backend, &mut t, 1.0, None, size);
+        app.open_sheet(&backend, &mut Clip, None);
+        assert_eq!(app.sheet.as_ref().map(|s| s.url.as_str()), Some("https://example.com/files/clip.mp4"), "filled in");
+        run_for(&ctx, &mut app, &mut backend, &mut t, 5.0, None, size);
+        assert!(app.sheet.is_some(), "still waiting for a tap");
+        assert_eq!(backend.items().len(), before);
     }
 }

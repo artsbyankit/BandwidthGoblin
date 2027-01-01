@@ -243,6 +243,16 @@ pub trait Backend {
     fn resume(&mut self, id: Id);
     fn pause_all(&mut self);
     fn resume_all(&mut self);
+    /// Whether this link, with these choices, may start by itself after the countdown. Asks the
+    /// disk, so it is for when the link or choices change, not for every frame. (The stand-in:
+    /// torrents ask, the rest may start.)
+    fn may_start(&mut self, url: &str, _choices: &Choices) -> StartCheck {
+        if crate::link::kind(url) == Some(Kind::Torrent) {
+            StartCheck::Ask("Torrents wait for you: what's inside shows once it starts".to_owned())
+        } else {
+            StartCheck::Yes
+        }
+    }
     fn remove(&mut self, id: Id, delete_files: bool);
     /// Takes several off the list at once (Clear finished).
     fn remove_all(&mut self, ids: &[Id], delete_files: bool) {
@@ -379,6 +389,12 @@ pub trait Host {
     fn folder_in_use(&mut self, _tree: &str) -> bool {
         false
     }
+    /// The debug app keeps logs that can be shared.
+    fn has_logs(&self) -> bool {
+        false
+    }
+    /// Sends the logs with the phone's Share sheet.
+    fn share_logs(&mut self) {}
     /// Opens the phone's folder picker (the app gets access to that one folder only).
     fn pick_folder(&mut self) {}
     /// A folder just picked there, once (a value for the folder setting).
@@ -458,4 +474,46 @@ mod fraction_tests {
 /// A folder setting that is a folder picked with the phone's picker (a content:// tree).
 pub fn is_picked_folder(folder: &str) -> bool {
     folder.starts_with("content://")
+}
+
+/// With a VPN on, it is the only network the engine gets (as on the computers): whoever turned it
+/// on wants nothing to go around it. Android lists a VPN only to the apps it carries, so one that
+/// leaves this app out isn't in the list and counts as no VPN. When it goes off, the others are back.
+pub fn vpn_only(mut nets: Vec<PlatformNet>) -> Vec<PlatformNet> {
+    if nets.iter().any(|n| n.label == "VPN") {
+        nets.retain(|n| n.label == "VPN");
+    }
+    nets
+}
+
+#[cfg(test)]
+mod vpn_tests {
+    use super::*;
+
+    fn net(label: &str, iface: &str) -> PlatformNet {
+        PlatformNet { label: label.into(), kind: NetKind::UsbEthernet, interfaces: vec![iface.into()] }
+    }
+
+    #[test]
+    fn a_vpn_is_the_only_way_out_while_it_is_on() {
+        let off = vec![net("Mobile data", "rmnet1"), net("Wi-Fi", "wlan0")];
+        assert_eq!(vpn_only(off.clone()).len(), 2, "no VPN: all networks");
+        let mut on = off.clone();
+        on.push(net("VPN", "tun0"));
+        let only = vpn_only(on);
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].interfaces, vec!["tun0".to_owned()]);
+        // Off again: both are back.
+        assert_eq!(vpn_only(off).len(), 2);
+    }
+}
+
+/// Whether a link may start by itself (the engine's shared rules, Engine::may_start).
+#[derive(Clone, Debug, PartialEq)]
+pub enum StartCheck {
+    /// Still being looked up: no countdown yet.
+    Looking,
+    Yes,
+    /// It waits for the user; the one line that says why.
+    Ask(String),
 }

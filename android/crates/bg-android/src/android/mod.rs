@@ -3,6 +3,7 @@ use bg_ui::model::{Backend, Host};
 use bg_ui::{App, Platform};
 use winit::platform::android::activity::AndroidApp;
 
+mod debuglog;
 pub(crate) mod files;
 mod mover;
 
@@ -16,14 +17,20 @@ mod service;
 fn android_main(app: AndroidApp) {
     // Release builds log only warnings and errors, and nothing the app logs names a link or a file.
     // A test build can ask for more at build time (BG_LOG=info or debug); releases never set it.
+    // The debug app ("BandwidthGoblin Debug") logs everything, also to a file (debuglog.rs).
     let level = match option_env!("BG_LOG") {
+        _ if debuglog::ON => log::LevelFilter::Debug,
         Some("debug") => log::LevelFilter::Debug,
         Some("info") => log::LevelFilter::Info,
         _ if cfg!(debug_assertions) => log::LevelFilter::Info,
         _ => log::LevelFilter::Warn,
     };
-    android_logger::init_once(android_logger::Config::default().with_max_level(level).with_tag("BandwidthGoblin"));
-    log::info!("starting");
+    debuglog::init(level, app.external_data_path().or_else(|| app.internal_data_path()));
+    log::info!("starting {} {}", service::PKG, env!("CARGO_PKG_VERSION"));
+    if with_env(&app, |env, activity| publish_share_shortcut(env, activity)).is_none() {
+        log::info!("share shortcut not published (Android 10+ only, or refused)");
+    }
+    debuglog::watch();
     // Test builds: can this app tie a socket to a network's interface (SO_BINDTODEVICE)?
     if option_env!("BG_LOG").is_some() {
         probe_binding();
@@ -349,6 +356,7 @@ impl Host for AndroidHost {
             return link;
         }
         let (text, from_view) = shared_text(&self.app)?;
+        log::info!("shared in ({}): {}", if from_view { "opened" } else { "shared" }, bg_ui::redact::redact(&text));
         // A link opened from a web page or another app (VIEW) always gets a look first; text
         // shared with the Share button follows the setting.
         self.must_ask = from_view;
@@ -379,6 +387,34 @@ impl Host for AndroidHost {
 
     fn extension_linked(&mut self) -> bool {
         self.extension_seen
+    }
+
+    fn has_logs(&self) -> bool {
+        debuglog::ON
+    }
+
+    fn share_logs(&mut self) {
+        use jni::objects::JValue;
+        // The newest part: a Share carries at most about 1 MB, and text counts twice.
+        let text = debuglog::tail(250_000);
+        let text = if text.is_empty() { "No logs yet.".to_owned() } else { text };
+        let shared = with_env(&self.app, |env, activity| {
+            let action = env.new_string("android.intent.action.SEND").ok()?;
+            let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).ok()?;
+            let mime = env.new_string("text/plain").ok()?;
+            env.call_method(&intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&mime)]).ok()?;
+            for (k, v) in [("android.intent.extra.SUBJECT", format!("BandwidthGoblin Debug logs {}", env!("CARGO_PKG_VERSION"))), ("android.intent.extra.TEXT", text.clone())] {
+                let (k, v) = (env.new_string(k).ok()?, env.new_string(v).ok()?);
+                env.call_method(&intent, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&k), JValue::Object(&v)]).ok()?;
+            }
+            let title = env.new_string("Share logs").ok()?;
+            let chooser = env.call_static_method("android/content/Intent", "createChooser", "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;", &[JValue::Object(&intent), JValue::Object(&title)]).ok()?.l().ok()?;
+            env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&chooser)]).ok()?;
+            Some(())
+        });
+        if shared.is_none() {
+            self.notice = Some("Couldn't open Share · the logs are in Android/data/…debug/files/logs".to_owned());
+        }
     }
 
     fn storage_allowed(&mut self) -> Option<bool> {
@@ -1000,7 +1036,7 @@ fn networks(app: &AndroidApp) -> Option<Vec<bg_ui::model::PlatformNet>> {
         let name = env.new_string("connectivity").ok()?;
         let cm = env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)]).ok()?.l().ok()?;
         let all: JObjectArray = env.call_method(&cm, "getAllNetworks", "()[Landroid/net/Network;", &[]).ok()?.l().ok()?.into();
-        let mut out = Vec::new();
+        let mut out: Vec<PlatformNet> = Vec::new();
         let mut handles = Vec::new();
         for i in 0..env.get_array_length(&all).ok()? {
             // One network that can't be read is skipped, not the whole list.
@@ -1046,6 +1082,16 @@ fn networks(app: &AndroidApp) -> Option<Vec<bg_ui::model::PlatformNet>> {
                 handles.push((format!("v4-{base}"), handle as u64));
             }
             out.push(PlatformNet { label: label.to_owned(), kind, interfaces: vec![format!("v4-{base}"), base] });
+        }
+        // With a VPN on, it is the only way out, as on the computers: whoever turned it on wants
+        // nothing to go around it (a site blocked on the plain connection is reached through it;
+        // a connection tied straight to Wi-Fi or mobile data would go around it, or be refused).
+        let out = bg_ui::model::vpn_only(out);
+        let seen: String = out.iter().map(|n| format!("{}={}", n.label, n.interfaces.join("/"))).collect::<Vec<_>>().join(", ");
+        let mut last = LAST_NETS.lock().unwrap_or_else(|e| e.into_inner());
+        if *last != seen {
+            log::info!("phone networks: {}", if seen.is_empty() { "none" } else { &seen });
+            *last = seen;
         }
         *NET_HANDLES.lock().unwrap_or_else(|e| e.into_inner()) = handles;
         Some(out)
@@ -1108,6 +1154,9 @@ fn probe_binding() {
     }
 }
 
+/// The networks last logged (written down when they change).
+static LAST_NETS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 /// Each network's Android handle, by interface name (read with the networks every few seconds).
 static NET_HANDLES: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
 
@@ -1119,15 +1168,34 @@ pub fn tag_socket(fd: std::os::fd::RawFd, iface: &str) -> std::io::Result<()> {
     extern "C" {
         fn android_setsocknetwork(network: u64, fd: std::os::raw::c_int) -> std::os::raw::c_int;
     }
+    // The engine's list of networks is read again only while the app is on screen, so each
+    // connection asks Android first: with a VPN on, nothing is tied around it (the connection
+    // follows the VPN, Android's default for this app); with the VPN gone, nothing is tied to it.
+    let tun = iface.trim_start_matches("v4-").starts_with("tun");
+    match vpn_now() {
+        Some(true) if !tun => {
+            log::debug!("connection not tied to {iface}: a VPN is on, so it goes through the VPN");
+            return Ok(());
+        }
+        Some(false) if tun => {
+            log::debug!("connection not tied to {iface}: the VPN is off, so it goes the phone's usual way");
+            return Ok(());
+        }
+        _ => {}
+    }
     let handle = NET_HANDLES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(name, _)| name == iface).map(|(_, h)| *h);
     let Some(handle) = handle else {
+        log::debug!("connection not tied: no Android network for {iface}");
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("no Android network for {iface}")));
     };
     // SAFETY: plain call with a socket the caller owns.
     if unsafe { android_setsocknetwork(handle, fd) } == 0 {
+        log::debug!("connection tied to {iface}");
         Ok(())
     } else {
-        Err(std::io::Error::last_os_error())
+        let e = std::io::Error::last_os_error();
+        log::debug!("connection could not be tied to {iface}: {e}");
+        Err(e)
     }
 }
 
@@ -1185,4 +1253,84 @@ fn read_network<'a>(env: &mut jni::JNIEnv<'a>, cm: &jni::objects::JObject, all: 
     let caps = env.call_method(cm, "getNetworkCapabilities", "(Landroid/net/Network;)Landroid/net/NetworkCapabilities;", &[JValue::Object(&net)]).ok()?.l().ok()?;
     let links = env.call_method(cm, "getLinkProperties", "(Landroid/net/Network;)Landroid/net/LinkProperties;", &[JValue::Object(&net)]).ok()?.l().ok()?;
     (!caps.is_null() && !links.is_null()).then_some((net, caps, links))
+}
+
+/// Direct Share: a "Download" shortcut for the top row of Android's share menu (res/xml/shortcuts.xml
+/// names its share target). Picking it sends the shared text to Main like the plain share entry.
+fn publish_share_shortcut(env: &mut jni::JNIEnv, activity: &jni::objects::JObject) -> Option<()> {
+    use jni::objects::JValue;
+    let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I").ok()?.i().ok()?;
+    if sdk < 29 {
+        return None;
+    }
+    let out = (|| {
+        let name = env.new_string("shortcut").ok()?;
+        let sm = env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)]).ok()?.l().ok()?;
+        let id = env.new_string("download").ok()?;
+        let b = env.new_object("android/content/pm/ShortcutInfo$Builder", "(Landroid/content/Context;Ljava/lang/String;)V", &[JValue::Object(activity), JValue::Object(&id)]).ok()?;
+        let short = env.new_string("Download").ok()?;
+        let long = env.new_string("Download with BandwidthGoblin").ok()?;
+        env.call_method(&b, "setShortLabel", "(Ljava/lang/CharSequence;)Landroid/content/pm/ShortcutInfo$Builder;", &[JValue::Object(&short)]).ok()?;
+        env.call_method(&b, "setLongLabel", "(Ljava/lang/CharSequence;)Landroid/content/pm/ShortcutInfo$Builder;", &[JValue::Object(&long)]).ok()?;
+        // The app's icon.
+        let res = env.call_method(activity, "getResources", "()Landroid/content/res/Resources;", &[]).ok()?.l().ok()?;
+        let (n, t, p) = (env.new_string("ic_launcher").ok()?, env.new_string("mipmap").ok()?, env.new_string(service::PKG).ok()?);
+        let icon_id = env.call_method(&res, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I", &[JValue::Object(&n), JValue::Object(&t), JValue::Object(&p)]).ok()?.i().ok()?;
+        if icon_id != 0 {
+            let icon = env.call_static_method("android/graphics/drawable/Icon", "createWithResource", "(Landroid/content/Context;I)Landroid/graphics/drawable/Icon;", &[JValue::Object(activity), JValue::Int(icon_id)]).ok()?.l().ok()?;
+            env.call_method(&b, "setIcon", "(Landroid/graphics/drawable/Icon;)Landroid/content/pm/ShortcutInfo$Builder;", &[JValue::Object(&icon)]).ok()?;
+        }
+        // Opened from the launcher's long-press list, it simply opens the app.
+        let action = env.new_string("android.intent.action.MAIN").ok()?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).ok()?;
+        let (pkg, class) = (env.new_string(service::PKG).ok()?, env.new_string("io.github.artsbyankit.bandwidthgoblin.Main").ok()?);
+        env.call_method(&intent, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&pkg), JValue::Object(&class)]).ok()?;
+        env.call_method(&b, "setIntent", "(Landroid/content/Intent;)Landroid/content/pm/ShortcutInfo$Builder;", &[JValue::Object(&intent)]).ok()?;
+        let set = env.new_object("java/util/HashSet", "()V", &[]).ok()?;
+        let cat = env.new_string("io.github.artsbyankit.bandwidthgoblin.category.DOWNLOAD").ok()?;
+        env.call_method(&set, "add", "(Ljava/lang/Object;)Z", &[JValue::Object(&cat)]).ok()?;
+        env.call_method(&b, "setCategories", "(Ljava/util/Set;)Landroid/content/pm/ShortcutInfo$Builder;", &[JValue::Object(&set)]).ok()?;
+        if sdk >= 30 {
+            env.call_method(&b, "setLongLived", "(Z)Landroid/content/pm/ShortcutInfo$Builder;", &[JValue::Bool(1)]).ok()?;
+        }
+        let info = env.call_method(&b, "build", "()Landroid/content/pm/ShortcutInfo;", &[]).ok()?.l().ok()?;
+        let list = env.new_object("java/util/ArrayList", "()V", &[]).ok()?;
+        env.call_method(&list, "add", "(Ljava/lang/Object;)Z", &[JValue::Object(&info)]).ok()?;
+        let done = env.call_method(&sm, "setDynamicShortcuts", "(Ljava/util/List;)Z", &[JValue::Object(&list)]).ok()?.z().ok()?;
+        log::info!("share shortcut published: {done}");
+        done.then_some(())
+    })();
+    if env.exception_check().unwrap_or(false) {
+        if option_env!("BG_LOG").is_some() || debuglog::ON { let _ = env.exception_describe(); }
+        let _ = env.exception_clear();
+    }
+    out
+}
+
+/// Whether Android's default network for this app is a VPN right now (asked at most every 2 s).
+/// A VPN that leaves this app out isn't its default network, so it counts as none.
+fn vpn_now() -> Option<bool> {
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, Option<bool>)>> = std::sync::Mutex::new(None);
+    if let Some((at, v)) = *LAST.lock().unwrap_or_else(|e| e.into_inner()) {
+        if at.elapsed() < std::time::Duration::from_secs(2) {
+            return v;
+        }
+    }
+    use jni::objects::JValue;
+    let v = service::with_app(|env, ctx| {
+        let name = env.new_string("connectivity").ok()?;
+        let cm = env.call_method(ctx, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)]).ok()?.l().ok()?;
+        let net = env.call_method(&cm, "getActiveNetwork", "()Landroid/net/Network;", &[]).ok()?.l().ok()?;
+        if net.is_null() {
+            return Some(false);
+        }
+        let caps = env.call_method(&cm, "getNetworkCapabilities", "(Landroid/net/Network;)Landroid/net/NetworkCapabilities;", &[JValue::Object(&net)]).ok()?.l().ok()?;
+        if caps.is_null() {
+            return Some(false);
+        }
+        // TRANSPORT_VPN = 4
+        env.call_method(&caps, "hasTransport", "(I)Z", &[JValue::Int(4)]).ok()?.z().ok()
+    });
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), v));
+    v
 }

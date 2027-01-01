@@ -1,6 +1,6 @@
 # Plan for BandwidthGoblin
 
-Written 22 December 2026, updated 28 December for version 2.1.3. What works today is in [STATUS.md](STATUS.md); this is what comes next and why.
+Written 22 December 2026, updated 31 December for version 2.1.4. What works today is in [STATUS.md](STATUS.md); this is what comes next and why.
 
 **How to read it.** Work goes from step 1 down, but a step doesn't have to be finished before the next starts. Each item says what is wrong or missing, what to do, and how we know it is done. Size: **S** is one small change, **M** touches several parts, **L** is a project of its own.
 

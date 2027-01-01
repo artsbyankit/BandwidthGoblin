@@ -179,6 +179,54 @@ pub struct NetworkView {
     pub connected: bool,
 }
 
+/// Whether a link may start by itself (see [`Engine::may_start`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    /// What it leads to isn't known yet; the waker says when there is more.
+    Looking,
+    Yes,
+    /// It waits for the user, and this is why.
+    Ask(Why),
+}
+
+/// Why a link doesn't start by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    Torrent,
+    Playlist,
+    OnList,
+    /// Nothing is known about it: no answer, or a link better left alone.
+    Unknown,
+    /// A web page with no video in it.
+    Page,
+    /// The server doesn't say how big it is.
+    NoSize,
+    Big,
+    LittleRoom,
+    FileThere,
+    /// The network with this id has nearly used up its data limit.
+    DataLimit(String),
+}
+
+impl Why {
+    /// The one line to show. `network` is what the user calls the network of [`Why::DataLimit`].
+    pub fn line(&self, network: &str) -> String {
+        match self {
+            Why::Torrent => "Torrents wait for you: what's inside shows once it starts",
+            Why::Playlist => "This is a whole list of videos",
+            Why::OnList => "Already in your list",
+            Why::Unknown => "Nothing is known about this link",
+            Why::Page => "This is a web page, not a file",
+            Why::NoSize => "The site doesn't say how big it is",
+            Why::Big => "Over 1 GB",
+            Why::LittleRoom => "There isn't much room left on this disk",
+            Why::FileThere => "A file with this name is already there",
+            Why::DataLimit(_) => return format!("Close to the data limit of {network}"),
+        }
+        .to_string()
+    }
+}
+
 /// When a network's data count starts again from zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum DataPeriod {
@@ -562,6 +610,7 @@ impl Engine {
             })
             .collect();
         let networks = config.networks.clone().unwrap_or_else(list_networks);
+        say_networks("at the start", &networks);
 
         let inner = Arc::new(Inner {
             state: Mutex::new(State {
@@ -923,6 +972,59 @@ impl Engine {
             wake(&inner);
         });
         Preview::Looking
+    }
+
+    /// Whether a link the user pasted or sent may start by itself with these choices, or something
+    /// about it is for the user to decide. `free`: the bytes left where it would be saved, if known.
+    /// It takes a look at the disk, so it is for when something changed and not for every frame.
+    pub fn may_start(&self, link: &str, choices: &Choices, free: Option<u64>) -> Start {
+        let link = link.trim();
+        if torrent_link(link) {
+            return Start::Ask(Why::Torrent);
+        }
+        if crate::youtube::playlist_id(link).is_some() && crate::youtube::video_id(link).is_none() {
+            return Start::Ask(Why::Playlist);
+        }
+        let listed = lock(&self.inner.state).downloads.clone();
+        if listed.iter().any(|dl| { let dl = lock(dl); dl.url == link && (dl.status != Status::Completed || dl.path.exists()) }) {
+            return Start::Ask(Why::OnList);
+        }
+        let found = match self.preview(link) {
+            crate::preview::Preview::Looking => return Start::Looking,
+            crate::preview::Preview::Nothing => return Start::Ask(Why::Unknown),
+            crate::preview::Preview::Found(found) => found,
+        };
+        self.judge(link, &found, choices, free).map_or(Start::Yes, Start::Ask)
+    }
+
+    /// What speaks against starting a link that leads to this.
+    fn judge(&self, link: &str, found: &crate::preview::Found, choices: &Choices, free: Option<u64>) -> Option<Why> {
+        const BIG: u64 = 1_000_000_000;
+        if found.page {
+            return Some(Why::Page);
+        }
+        let video = crate::youtube::video_id(link).is_some() || crate::social::site(link).is_some() || crate::hls::reads(link);
+        match found.size {
+            None if !video => return Some(Why::NoSize),
+            Some(size) if size > BIG => return Some(Why::Big),
+            _ => {}
+        }
+        // (A video's size isn't known beforehand: it is taken for a big one here.)
+        if free.is_some_and(|free| free < found.size.unwrap_or(BIG).saturating_add(BIG / 10)) {
+            return Some(Why::LittleRoom);
+        }
+        // Only of a file is the title its name.
+        if !video && folder_for(&self.inner, link, &found.title).join(crate::probe::sanitize_file_name(&found.title)).exists() {
+            return Some(Why::FileThere);
+        }
+        let state = lock(&self.inner.state);
+        let near = state.networks.iter().filter(|n| !state.networks_off.contains(&n.id) && may_use(&state, choices.networks.as_deref(), &n.id)).find(|n| {
+            state.data_caps.get(&n.id).is_some_and(|cap| {
+                let left = cap.saturating_sub(data_used(&state, &n.id));
+                left < cap / 10 || left < found.size.unwrap_or(0)
+            })
+        });
+        near.map(|n| Why::DataLimit(n.id.clone()))
     }
 
     /// When the count starts again by itself (each month unless told otherwise).
@@ -1333,6 +1435,7 @@ struct Named {
 async fn ask_post(networks: &[Arc<NetRt>], cancel: &CancellationToken, post: &str, compatible: bool) -> Result<Vec<crate::social::Media>, String> {
     let mut why = "There is no network to ask through".to_string();
     for network in networks {
+        log::debug!("post {}: asking over {}", crate::net::bare(post), network.id);
         let answer = tokio::select! {
             _ = cancel.cancelled() => return Err("Stopped".to_string()),
             _ = network.stop.cancelled() => continue,
@@ -1344,6 +1447,7 @@ async fn ask_post(networks: &[Arc<NetRt>], cancel: &CancellationToken, post: &st
             Ok(Err(error)) => why = error,
             Err(_) => why = "The site didn't answer".to_string(),
         }
+        log::warn!("post {}: nothing over {}: {why}", crate::net::bare(post), network.id);
     }
     Err(why)
 }
@@ -1800,11 +1904,16 @@ fn look_again(inner: &Inner) {
     lock(&inner.previews).retain(|_, found| !matches!(found, crate::preview::Preview::Nothing));
 }
 
+fn say_networks(when: &str, networks: &[Network]) {
+    log::info!("networks {when}: {}", if networks.is_empty() { "none".to_string() } else { networks.iter().map(|n| format!("{} ({})", n.id, n.label)).collect::<Vec<_>>().join(", ") });
+}
+
 /// Takes in what is connected now. Returns whether that is anything new.
 fn networks_changed(state: &mut State, networks: Vec<Network>) -> bool {
     if state.networks == networks {
         return false;
     }
+    say_networks("now", &networks);
     let before = std::mem::replace(&mut state.networks, networks);
     state.away.extend(before);
     let State { away, networks, .. } = state;
@@ -2327,7 +2436,14 @@ async fn run_download_inner(inner: &Arc<Inner>, handle: &DlHandle, cancel: &Canc
         // only work from the address that asked.
         // What it has begun with, so that it goes on with the same streams while they are there.
         let begun = Some(lock(handle)).filter(|dl| dl.downloaded() > 0).and_then(|dl| dl.validator.clone());
-        let mut asks: futures_util::stream::FuturesUnordered<_> = networks.iter().map(|n| async { (n.id.clone(), crate::net::counted(&n.sent, crate::youtube::resolve(&n.client, &id, prefs, begun.as_deref())).await) }).collect();
+        let mut asks: futures_util::stream::FuturesUnordered<_> = networks.iter().map(|n| async {
+            log::debug!("YouTube {id}: asking over {}", n.id);
+            let answer = crate::net::counted(&n.sent, crate::youtube::resolve(&n.client, &id, prefs, begun.as_deref())).await;
+            if let Err(why) = &answer {
+                log::warn!("YouTube {id}: nothing over {}: {why}", n.id);
+            }
+            (n.id.clone(), answer)
+        }).collect();
         let mut until = tokio::time::Instant::now() + SILENT_AFTER;
         let mut answers: Vec<(String, crate::youtube::Video)> = Vec::new();
         last_error = "YouTube didn't answer".to_string();
@@ -4085,7 +4201,7 @@ async fn fetch_part(ctx: &RunCtx, network: &NetRt, stop: &CancellationToken, str
         (Some(len), Some(s)) => Some(len.min(s.start + s.len - claimed.block_start)),
         (len, _) => len,
     };
-    let mut request = network.client.get(&address).header(ACCEPT_ENCODING, "identity");
+    let mut request = crate::net::file(&network.client, &address).header(ACCEPT_ENCODING, "identity");
     if ctx.splittable {
         let entire = segment.is_some_and(|s| s.entire);
         let end = claimed.block_start + limit.expect("a splittable file's blocks have lengths") - 1;
@@ -4484,6 +4600,64 @@ mod tests {
         // Gone for now, it is waited for under its new name too.
         engine.set_networks(vec![network("wlan0")]);
         assert!(uses(&mobile).is_empty() && room_elsewhere(&engine.inner, &mobile) && !room_elsewhere(&engine.inner, &wifi));
+    }
+
+    #[test]
+    fn only_a_plain_choice_starts_by_itself() {
+        use crate::preview::{Found, Preview};
+        let dir = tempfile::tempdir().unwrap();
+        let engine = idle_engine(dir.path());
+        engine.set_download_dir(dir.path().into());
+        let network = |id: &str| Network { id: id.into(), label: id.into(), kind: crate::net::NetworkKind::Other, address: std::net::Ipv4Addr::LOCALHOST.into() };
+        engine.set_networks(vec![network("lan"), network("phone")]);
+        let any = Choices::default();
+        // What a look would have found.
+        let known = |link: &str, size: Option<u64>, page: bool| {
+            let title = link.rsplit('/').next().unwrap().to_string();
+            lock(&engine.inner.previews).insert(link.to_string(), Preview::Found(Arc::new(Found { title, from: None, size, page, picture: None })));
+        };
+        let (file, video) = ("https://a.example/file.zip", "https://youtu.be/jNQXAC9IVRw");
+        known(file, Some(5_000_000), false);
+        known(video, None, false);
+        known("https://a.example/big.iso", Some(1_000_000_001), false);
+        known("https://a.example/stream", None, false);
+        known("https://a.example/news", None, true);
+        lock(&engine.inner.previews).insert("https://a.example/gone".into(), Preview::Nothing);
+        lock(&engine.inner.previews).insert("https://a.example/slow".into(), Preview::Looking);
+        let of = |link: &str, free| engine.may_start(link, &any, free);
+        let plenty = Some(50_000_000_000);
+        assert_eq!((of(file, plenty), of(&format!(" {file} "), None), of(video, plenty)), (Start::Yes, Start::Yes, Start::Yes));
+        assert_eq!(of("https://a.example/slow", plenty), Start::Looking);
+        for (link, free, why) in [
+            ("magnet:?xt=urn:btih:abc", plenty, Why::Torrent),
+            ("https://a.example/x.torrent", plenty, Why::Torrent),
+            ("https://www.youtube.com/playlist?list=PLabcdefghijkl", plenty, Why::Playlist),
+            ("https://a.example/gone", plenty, Why::Unknown),
+            ("https://a.example/news", plenty, Why::Page),
+            ("https://a.example/stream", plenty, Why::NoSize),
+            ("https://a.example/big.iso", plenty, Why::Big),
+            (file, Some(20_000_000), Why::LittleRoom),
+            (video, Some(500_000_000), Why::LittleRoom),
+        ] {
+            assert_eq!(of(link, free), Start::Ask(why), "{link}");
+        }
+        // A limit that is nearly used up, or too small for this; not on a network it doesn't use.
+        engine.set_data_caps([("phone".to_string(), 100_000_000)].into());
+        assert_eq!(of(file, plenty), Start::Yes);
+        lock(&engine.inner.state).counters.entry("phone".into()).or_default().fetch_add(91_000_000, Ordering::Relaxed);
+        assert_eq!(of(file, plenty), Start::Ask(Why::DataLimit("phone".into())));
+        assert_eq!(engine.may_start(file, &Choices { networks: Some(vec!["lan".into()]), video: None }, plenty), Start::Yes);
+        engine.set_data_caps([("phone".to_string(), 95_550_000 + 4_000_000)].into());
+        assert_eq!(of(file, plenty), Start::Ask(Why::DataLimit("phone".into())));
+        engine.set_data_caps([].into());
+        // A file of that name in the folder it would go to, and a link that is on the list.
+        let there = dir.path().join("BandwidthGoblin/Archives");
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::write(there.join("file.zip"), "mine").unwrap();
+        assert_eq!(of(file, plenty), Start::Ask(Why::FileThere));
+        std::fs::remove_file(there.join("file.zip")).unwrap();
+        push_download(&engine.inner, file, "file.zip".into());
+        assert_eq!(of(file, plenty), Start::Ask(Why::OnList));
     }
 
     #[test]

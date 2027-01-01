@@ -1,6 +1,6 @@
 # What works, and what is in progress
 
-As of version 2.1.3. "Works" means it was run for real on a Mac, not only in the automatic tests. Android has its own table at the end.
+As of version 2.1.4. "Works" means it was run for real on a Mac, not only in the automatic tests. Android has its own table at the end.
 
 What comes next is in the [plan](ROADMAP.md).
 
@@ -14,7 +14,7 @@ If you try something marked 🟡, please [say how it went](https://github.com/ar
 | Pages with a video in them, streamed video (`.m3u8`) | ✅ | |
 | Dailymotion | 🟡 | works, but the site often turns the app away |
 | Vimeo | 🟡 | most videos are refused by Vimeo |
-| TikTok | 🟡 | built, never tested on the real site |
+| TikTok | 🟡 | videos and short links work on Android, through a VPN; photo posts, and TikTok on a computer, not tried; TikTok may turn the app away |
 | YouTube playlists | ✅ | public and unlisted ones, 200 videos at a time; not mixes or Watch later |
 | Live streams, copy-protected video | ❌ | can't be saved |
 
@@ -58,6 +58,7 @@ If you try something marked 🟡, please [say how it went](https://github.com/ar
 | Monthly data limit for each network | ✅ | counts about 5% on top of the files for addressing; not compared with a phone company's count |
 | Read-only or deleted download folder | 🟡 | not tested |
 | All the networks you left on disconnect | ✅ | it waits, and carries on when one is back |
+| With a VPN on, everything goes through it | 🟡 | on computers tested with a stand-in VPN, not yet with a real one |
 | Usenet, schedules, proxies, automatic updates, translations | ❌ | not built |
 
 | Systems | | |
@@ -80,12 +81,14 @@ If you try something marked 🟡, please [say how it went](https://github.com/ar
 | Links shared from other apps, magnet links, notifications | ✅ | |
 | Opening a `.torrent` file from Files, or picking one in the app | ✅ | from a chat app or a browser not tried |
 | Light and dark, sideways, large text | ✅ | |
+| With a VPN on, everything goes through it | 🟡 | since 2.1.4; before, some connections went around it. Tested with files and TikTok; not with a torrent, nor with the VPN switched during a download |
+| Links that start by themselves | 🟡 | new in 2.1.4, off unless you switch it on; tested on a phone with direct links, not with a TikTok link |
 | Sorted into folders by site or kind | ✅ | new in 2.1.3; also inside a folder you pick |
 | Saving to a folder you pick | ✅ | new in 2.1.3; a folder that is full or gone was only tried with made-up errors |
 | Skipping a permission, and changing it in Settings | 🟡 | new in 2.1.3; tried after an update, not on a new phone |
 | Resuming a download by hand with Battery Saver on | 🟡 | new in 2.1.3; not tried on a phone yet |
 | "Let others connect to you" for torrents | ❌ | on computers only so far |
-| Public posts on X, Facebook, Reddit and Pinterest; Dailymotion, Twitch, TikTok | 🟡 | same engine as on the computer, not tried on the phone |
+| Public posts on X, Facebook, Reddit and Pinterest; Dailymotion, Twitch | 🟡 | same engine as on the computer, not tried on the phone |
 | Tablets and folding phones | 🟡 | only in simulated sizes |
 | Extension for Firefox on Android | 🟡 | coming soon |
 | Phones with a 32-bit processor | ❌ | not built |

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Direct Share: the "Download" shortcut (published at start, see publish_share_shortcut) can sit
+     in the top row of Android's share menu when a link or text is shared. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <share-target android:targetClass="io.github.artsbyankit.bandwidthgoblin.Main">
+        <data android:mimeType="text/plain" />
+        <category android:name="io.github.artsbyankit.bandwidthgoblin.category.DOWNLOAD" />
+    </share-target>
+</shortcuts>

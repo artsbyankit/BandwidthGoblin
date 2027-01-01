@@ -12,3 +12,5 @@ bg-ui = { path = "../bg-ui" }
 bandwidthgoblin-core = { path = "../../../crates/bg-core" }
 # Telling YouTube pages apart.
 url = "2"
+# Free space where downloads are saved (for "Start links by themselves").
+libc = "0.2"

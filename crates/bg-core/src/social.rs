@@ -76,6 +76,7 @@ pub fn site(url: &str) -> Option<Site> {
         h if (h == "pinterest.com" || h.starts_with("pinterest.") || h.ends_with(".pinterest.com")) && path.contains("/pin/") => Some(Site::Pinterest),
         "instagram.com" if ["/p/", "/reel/", "/reels/", "/tv/"].iter().any(|p| path.contains(p)) => Some(Site::Instagram),
         "tiktok.com" => Some(Site::TikTok),
+        "tiktokv.com" if path.contains("/video/") => Some(Site::TikTok),
         "x.com" | "twitter.com" if path.contains("/status/") => Some(Site::X),
         "reddit.com" | "old.reddit.com" | "new.reddit.com" if ["/comments/", "/s/", "/gallery/"].iter().any(|p| path.contains(p)) => Some(Site::Reddit),
         "redd.it" if path.len() > 1 => Some(Site::Reddit),
@@ -90,6 +91,7 @@ async fn page(client: &reqwest::Client, url: &str) -> Result<(String, String), S
 /// A page's text and where it landed. With `only_pages`, `None` when the link turns out to be
 /// a file and not a web page (nothing of it is read).
 async fn fetch(client: &reqwest::Client, url: &str, only_pages: bool) -> Result<Option<(String, String)>, String> {
+    log::debug!("asking for the page {}", crate::net::bare(url));
     let response = client
         .get(url)
         .timeout(PATIENCE)
@@ -102,6 +104,7 @@ async fn fetch(client: &reqwest::Client, url: &str, only_pages: bool) -> Result<
         .patiently()
         .await
         .map_err(|e| format!("The site couldn't be reached: {}", crate::probe::describe(&e)))?;
+    log::debug!("answer {} from {}", response.status().as_u16(), crate::net::bare(response.url().as_str()));
     if crate::net::busy(response.status()) {
         return Err(crate::net::busy_message("The site"));
     }
@@ -122,6 +125,7 @@ async fn fetch(client: &reqwest::Client, url: &str, only_pages: bool) -> Result<
             break;
         }
     }
+    log::debug!("page read, {} bytes", body.len());
     Ok(Some((String::from_utf8_lossy(&body).into_owned(), landed)))
 }
 
@@ -707,12 +711,30 @@ async fn tiktok(client: &reqwest::Client, url: &str) -> Result<Vec<Media>, Strin
     // Short links lead to the video's page; the page's address has the number.
     let mut address = url.to_string();
     if !address.contains("/video/") && !address.contains("/photo/") {
-        address = page(client, url).await?.1;
+        address = page(client, url).await.map_err(tiktok_away)?.1;
     }
-    let path = url::Url::parse(&address).map(|u| u.path().to_string()).unwrap_or_default();
-    let id = digits_after(&path, "/video/").or_else(|| digits_after(&path, "/photo/")).ok_or("That isn't a link to one TikTok video")?;
-    let (html, _) = page(client, &format!("https://www.tiktok.com/@i/video/{id}")).await?;
+    let id = tiktok_id(url, &address)?;
+    let (html, landed) = page(client, &format!("https://www.tiktok.com/@_/video/{id}")).await.map_err(tiktok_away)?;
+    if url::Url::parse(&landed).is_ok_and(|u| u.path().starts_with("/login")) {
+        return Err("TikTok shows this post only to people who are signed in".to_string());
+    }
     tiktok_files(&html, &id)
+}
+
+/// The post's number, from where the link `url` led.
+fn tiktok_id(url: &str, landed: &str) -> Result<String, String> {
+    let path = |link: &str| url::Url::parse(link).map(|u| u.path().to_string()).unwrap_or_default();
+    let at = path(landed);
+    digits_after(&at, "/video/").or_else(|| digits_after(&at, "/photo/")).ok_or_else(|| {
+        // A short link that is no longer good leads to the start page.
+        let gone = at.trim_matches('/').is_empty() && !path(url).trim_matches('/').is_empty();
+        if gone { "This TikTok link leads only to TikTok's start page. It may have expired: copy it again in TikTok" } else { "That isn't a link to one TikTok video" }.to_string()
+    })
+}
+
+/// Where TikTok is blocked it most often just doesn't answer.
+fn tiktok_away(why: String) -> String {
+    if why.starts_with("The site couldn't be reached") { "TikTok couldn't be reached. It is blocked in some countries and on some networks".to_string() } else { why }
 }
 
 pub fn tiktok_files(html: &str, id: &str) -> Result<Vec<Media>, String> {
@@ -721,10 +743,21 @@ pub fn tiktok_files(html: &str, id: &str) -> Result<Vec<Media>, String> {
         .find(marker)
         .and_then(|at| html[at..].find('>').map(|gt| &html[at + gt + 1..]))
         .and_then(|rest| rest.find("</script>").map(|end| &rest[..end]))
-        .and_then(|json| serde_json::from_str::<Value>(json).ok())
-        .ok_or("TikTok's page couldn't be read (it may be blocked on this network)")?;
+        .and_then(|json| serde_json::from_str::<Value>(json).ok());
+    let Some(data) = data else {
+        // A test for programs in place of the page. It is TikTok's to set, and not ours to get around.
+        let tested = html.contains("_wafchallengeid") || html.contains("Please wait...");
+        log::warn!("TikTok {id}: no data in the page{}", if tested { ", it is a test for programs" } else { "" });
+        return Err(if tested {
+            "TikTok wants to check that a person is asking. Open the video in your browser and send it from there with the BandwidthGoblin extension, or try again later"
+        } else {
+            "TikTok's page couldn't be read (it may be blocked on this network)"
+        }
+        .to_string());
+    };
     let detail = &data["__DEFAULT_SCOPE__"]["webapp.video-detail"];
     let item = &detail["itemInfo"]["itemStruct"];
+    log::debug!("TikTok {id}: data read, status {}, video {}, pictures {}", detail["statusCode"], item["video"].is_object(), item["imagePost"].is_object());
     let withheld = match detail["statusCode"].as_i64() {
         Some(10204) => Some("TikTok doesn't show this post on this network"),
         Some(10216) => Some("This TikTok post is private"),
@@ -757,9 +790,20 @@ pub fn tiktok_files(html: &str, id: &str) -> Result<Vec<Media>, String> {
             return Ok(named(files));
         }
     }
-    let video = item["video"]["playAddr"].as_str().filter(|u| !u.is_empty()).or_else(|| item["video"]["downloadAddr"].as_str().filter(|u| !u.is_empty()));
+    let video = &item["video"];
+    // The one the page plays, in either shape it comes in; else another copy every player opens;
+    // else the one with TikTok's mark on it.
+    let plays = video["playAddr"].as_str().into_iter().chain(video["playAddr"].as_array().into_iter().flatten().filter_map(|a| a["src"].as_str()));
+    let copies = video["bitrateInfo"].as_array().into_iter().flatten().map(|b| &b["PlayAddr"]).filter(|a| a["UrlKey"].as_str().is_some_and(|key| key.contains("_h264_")));
+    let copies = copies.filter_map(|a| a["UrlList"].as_array()).flatten().filter_map(Value::as_str);
+    let video = plays
+        .chain(copies)
+        .chain(video["downloadAddr"].as_str())
+        .map(|link| if link.starts_with("//") { format!("https:{link}") } else { link.to_string() })
+        // (Those on the site itself, and not on its file servers, don't work.)
+        .find(|link| url::Url::parse(link).is_ok_and(|u| u.host_str().is_some_and(|host| host != "www.tiktok.com")));
     let video = video.ok_or("TikTok didn't show this video (private, removed, or blocked on this network)")?;
-    Ok(named(vec![Media { url: video.to_string(), name: format!("TikTok {id}"), ext: "mp4" }]))
+    Ok(named(vec![Media { url: video, name: format!("TikTok {id}"), ext: "mp4" }]))
 }
 
 /// The key X's own web page uses for visitors who aren't signed in. Public, the same for everyone.
@@ -944,14 +988,19 @@ pub async fn resolve(client: &reqwest::Client, url: &str, compatible: bool) -> R
         Site::Pinterest => ("pinterest", 2),
     };
     crate::net::pace(name, Duration::from_secs(gap)).await;
-    match site {
+    let found = match site {
         Site::Reddit => reddit(client, url).await,
         Site::X => x(client, url).await,
         Site::Facebook => facebook(client, url, compatible).await,
         Site::Pinterest => pinterest(client, url).await,
         Site::Instagram => instagram(client, url).await,
         Site::TikTok => tiktok(client, url).await,
+    };
+    match &found {
+        Ok(files) => log::debug!("{name}: {} files, the first from {}", files.len(), files.first().and_then(|f| url::Url::parse(&f.url).ok()?.host_str().map(str::to_owned)).unwrap_or_default()),
+        Err(why) => log::warn!("{name}: {why}"),
     }
+    found
 }
 
 #[cfg(test)]
@@ -1030,6 +1079,7 @@ mod tests {
         assert!(!unread_site("https://notbsky.app/a.zip") && !unread_site("https://example.com/threads.net"));
         assert_eq!(site("https://www.instagram.com/nasa/"), None);
         assert_eq!(site("https://vm.tiktok.com/ZMabc/"), Some(Site::TikTok));
+        assert_eq!(site("https://www.tiktokv.com/share/video/7/"), Some(Site::TikTok));
         assert_eq!(site("https://example.com/reel/1"), None);
     }
 
@@ -1139,6 +1189,24 @@ mod tests {
         let html = format!("<script id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\" type=\"application/json\">{data}</script>");
         assert_eq!(tiktok_files(&html, "9").unwrap(), vec![Media { url: "https://v/t.mp4".into(), name: "TikTok 9".into(), ext: "mp4" }]);
         assert!(tiktok_files("<html></html>", "9").is_err());
+        // The other shapes a video's address comes in, and those that are of no use.
+        let of = |video: Value| {
+            let data = json!({"__DEFAULT_SCOPE__": {"webapp.video-detail": {"itemInfo": {"itemStruct": {"video": video}}}}});
+            tiktok_files(&format!("<script id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\">{data}</script>"), "9").map(|f| f[0].url.clone())
+        };
+        let copies = json!([{"PlayAddr": {"UrlKey": "v1_bytevc1_1080p_9", "UrlList": ["https://v/hevc"]}}, {"PlayAddr": {"UrlKey": "v1_h264_720p_9", "UrlList": ["https://www.tiktok.com/aweme/x", "https://v/h264"]}}]);
+        assert_eq!(of(json!({"playAddr": [{"src": "//v/a.mp4"}]})).unwrap(), "https://v/a.mp4");
+        assert_eq!(of(json!({"playAddr": "", "bitrateInfo": copies, "downloadAddr": "https://v/marked"})).unwrap(), "https://v/h264");
+        assert_eq!(of(json!({"playAddr": "https://www.tiktok.com/aweme/x", "downloadAddr": "https://v/marked"})).unwrap(), "https://v/marked");
+        assert!(of(json!({"playAddr": ""})).is_err());
+        // A short link that has expired isn't blamed on whoever pasted it.
+        assert_eq!(tiktok_id("https://vm.tiktok.com/ZMabc/", "https://www.tiktok.com/@a/video/7?_r=1").unwrap(), "7");
+        assert!(tiktok_id("https://vm.tiktok.com/ZMabc/", "https://www.tiktok.com/?_r=1").unwrap_err().contains("expired"));
+        assert_eq!(tiktok_id("https://www.tiktok.com/", "https://www.tiktok.com/").unwrap_err(), "That isn't a link to one TikTok video");
+        assert_eq!(tiktok_id("https://www.tiktok.com/@a", "https://www.tiktok.com/@a").unwrap_err(), "That isn't a link to one TikTok video");
+        // A test for programs isn't taken for a blocked network.
+        assert!(tiktok_files("<html><title>Please wait...</title></html>", "9").unwrap_err().contains("in your browser"));
+        assert_eq!(tiktok_away("The site couldn't be reached: timed out".into()), "TikTok couldn't be reached. It is blocked in some countries and on some networks");
         let private = html.replace("\"itemInfo\"", "\"statusCode\":10216,\"itemInfo\"");
         assert_eq!(tiktok_files(&private, "9").unwrap_err(), "This TikTok post is private");
         let photos = json!({"__DEFAULT_SCOPE__": {"webapp.video-detail": {"statusCode": 0, "itemInfo": {"itemStruct": {"imagePost": {"images": [{"imageURL": {"urlList": ["https://p/1.webp?a", "https://p/1.jpeg?a"]}}, {"imageURL": {"urlList": ["https://p/2.image"]}}]}}}}}});

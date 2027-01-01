@@ -102,8 +102,7 @@ pub fn describe(error: &reqwest::Error) -> String {
 pub async fn probe(client: &reqwest::Client, url: &str) -> Result<Probe, ProbeError> {
     // One byte, to learn whether ranges work without downloading anything. Identity encoding:
     // a compressed body's length isn't the file's.
-    let mut response = client
-        .get(url)
+    let mut response = crate::net::file(client, url)
         .header(RANGE, "bytes=0-0")
         .header(ACCEPT_ENCODING, "identity")
         .send()
@@ -111,7 +110,7 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Result<Probe, ProbeEr
         .map_err(ProbeError::Network)?;
     // An empty file has no first byte to give: ask again for the whole (empty) thing.
     if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
-        response = client.get(url).header(ACCEPT_ENCODING, "identity").send().await.map_err(ProbeError::Network)?;
+        response = crate::net::file(client, url).header(ACCEPT_ENCODING, "identity").send().await.map_err(ProbeError::Network)?;
     }
     let status = response.status();
     if !status.is_success() {

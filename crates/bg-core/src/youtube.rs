@@ -269,6 +269,7 @@ fn request(client: &reqwest::Client, service: &str) -> reqwest::RequestBuilder {
 async fn answer(request: reqwest::RequestBuilder) -> Result<Value, String> {
     use crate::net::Patiently;
     let response = request.patiently().await.map_err(|e| format!("YouTube couldn't be reached: {}", crate::probe::describe(&e)))?;
+    log::debug!("{} answered {}", crate::net::bare(response.url().as_str()), response.status().as_u16());
     if crate::net::busy(response.status()) {
         return Err(crate::net::busy_message("YouTube"));
     }
@@ -293,8 +294,10 @@ pub async fn resolve(client: &reqwest::Client, id: &str, prefs: VideoPrefs, begu
         }
         json!({ "client": c })
     };
+    log::debug!("YouTube {id}: asking for a visitor's token");
     let hello = answer(request(client, "visitor_id").json(&json!({ "context": context(None) }))).await?;
     let visitor = hello["responseContext"]["visitorData"].as_str().ok_or("YouTube's answer couldn't be read")?.to_string();
+    log::debug!("YouTube {id}: token read, asking the player service");
     let player = answer(request(client, "player").header("X-Goog-Visitor-Id", &visitor).json(&json!({
         "context": context(Some(&visitor)),
         "videoId": id,
@@ -310,6 +313,7 @@ pub async fn resolve(client: &reqwest::Client, id: &str, prefs: VideoPrefs, begu
 /// offered, whatever the settings have become since.
 pub fn pick(player: &Value, id: &str, prefs: VideoPrefs, begun: Option<&str>) -> Result<Video, String> {
     let status = &player["playabilityStatus"];
+    log::debug!("YouTube {id}: playable: {}, {} streams", status["status"].as_str().unwrap_or("not said"), player["streamingData"]["adaptiveFormats"].as_array().map_or(0, Vec::len));
     if status["status"].as_str() != Some("OK") {
         let reason = status["reason"].as_str().unwrap_or("this video can't be played");
         return Err(if reason.contains("Sign in") {

@@ -34,7 +34,7 @@ pub mod youtube;
 #[cfg(windows)]
 mod win;
 
-pub use engine::{torrent_file_link, torrent_file_newer, torrent_link, trust_torrent_file, Choices, DataPeriod, DownloadId, DownloadView, Engine, FileView, EngineConfig, NetworkView, Status, PART_SUFFIX};
+pub use engine::{torrent_file_link, torrent_file_newer, torrent_link, trust_torrent_file, Choices, DataPeriod, DownloadId, DownloadView, Engine, FileView, EngineConfig, NetworkView, Start, Status, Why, PART_SUFFIX};
 pub use preview::{Found, Picture, Preview};
 pub use net::{Network, NetworkKind};
 pub use youtube::{SoundFormat, VideoPrefs};

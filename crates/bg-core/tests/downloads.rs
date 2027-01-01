@@ -764,6 +764,40 @@ fn with_every_network_off_a_download_waits_and_then_carries_on() {
     assert_eq!((brought(&f.engine, id, &all[1].id), brought(&f.engine, second, &all[1].id)), (had, 0));
 }
 
+/// A VPN that comes on is the only network then. This one leads nowhere, so whatever still arrives,
+/// or still reaches the server, went around it.
+#[test]
+fn nothing_of_a_file_goes_around_a_vpn() {
+    let server = Server::start(12 * MIB);
+    let f = fixture();
+    let own = two_networks();
+    // (Of the other kind of address: this server can't be reached from it.)
+    let vpn = vec![Network { id: "utun99".into(), label: bandwidthgoblin_core::net::VPN.into(), kind: NetworkKind::Other, address: std::net::Ipv6Addr::LOCALHOST.into() }];
+    // On before the start: the server never hears of it.
+    f.engine.set_networks(vpn.clone());
+    let early = f.engine.add(&server.url("early.bin")).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!((server.behaviour.requests.load(Ordering::Relaxed), f.engine.download(early).unwrap().downloaded_bytes), (0, 0));
+    f.engine.remove(early, true);
+    // On halfway: what is open ends at once, and nothing new begins.
+    server.behaviour.throttle.store(300_000, Ordering::Relaxed);
+    f.engine.set_networks(own.clone());
+    let id = f.engine.add(&server.url("a.bin")).unwrap();
+    wait_for(&f.engine, id, 20, "a start", |v| v.downloaded_bytes > MIB as u64);
+    f.engine.set_networks(vpn);
+    std::thread::sleep(Duration::from_millis(300));
+    let then = (server.behaviour.requests.load(Ordering::Relaxed), f.engine.download(id).unwrap().downloaded_bytes);
+    std::thread::sleep(Duration::from_secs(4));
+    let now = f.engine.download(id).unwrap();
+    assert_eq!((server.behaviour.requests.load(Ordering::Relaxed), now.downloaded_bytes), then);
+    // Off again: it goes on to the end, by itself unless it had given up.
+    server.behaviour.throttle.store(0, Ordering::Relaxed);
+    f.engine.set_networks(own);
+    assert!(!matches!(now.status, Status::Failed(_)), "{:?}", now.status);
+    let view = wait_for(&f.engine, id, 60, "completion", |v| v.status == Status::Completed);
+    assert_eq!(sha_of(&view.path), server.sha());
+}
+
 #[test]
 fn a_file_in_one_piece_moves_to_another_network() {
     let server = Server::start(4 * MIB);
@@ -1005,11 +1039,16 @@ fn a_folder_that_is_closed_or_gone_costs_nothing() {
     let engine = engine_in(data.path(), &folder);
     let failed = |id| {
         let deadline = Instant::now() + Duration::from_secs(20);
-        while engine.download(id).unwrap().status.is_active() || engine.download(id).unwrap().status == Status::Queued {
+        let status = loop {
+            // (Looked at once: it may go from queued to starting between two looks.)
+            let status = engine.download(id).unwrap().status;
+            if !status.is_active() && status != Status::Queued {
+                break status;
+            }
             assert!(Instant::now() < deadline, "it neither failed nor ended");
             std::thread::sleep(Duration::from_millis(20));
-        }
-        let Status::Failed(why) = engine.download(id).unwrap().status else { panic!("{:?}", engine.download(id)) };
+        };
+        let Status::Failed(why) = status else { panic!("{:?}", engine.download(id)) };
         assert!(!why.contains("os error"), "{why}");
     };
     // (Who runs the tests as root may write everywhere.)

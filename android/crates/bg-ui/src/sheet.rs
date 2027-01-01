@@ -54,6 +54,24 @@ pub struct Sheet {
     short: bool,
     /// Short and wide: two columns, the picture and title on the left, the choices on the right.
     two_col: bool,
+    /// May start by itself (a link shared, pasted or typed by the user; never one opened from a
+    /// web page or another app).
+    may_auto: bool,
+    /// The countdown: since when, for which link.
+    auto_from: Option<(f64, String)>,
+    /// The user touched the sheet: no countdown any more, Download waits for a tap.
+    auto_stopped: bool,
+    /// The countdown's note line, and how far the button has filled (0 to 1).
+    auto_note: Option<(String, bool)>,
+    auto_fill: f32,
+    /// Downloads the countdown started, for the "Started · tap to undo" note.
+    pub auto_added: Vec<crate::model::Id>,
+    opened_at: f64,
+    /// The link was shared to the app or pasted with Paste: only such a link may count down
+    /// (one the clipboard filled in by itself, or typed by hand, never).
+    pasted: bool,
+    /// The engine's answer (may it start by itself?), for which link and choices, and when asked.
+    start_check: Option<(String, crate::model::StartCheck, f64)>,
 }
 
 const QUALITIES: [&str; 4] = ["Best", "1080p", "720p", "480p"];
@@ -72,6 +90,17 @@ impl Sheet {
         host: &mut dyn Host,
         shared: Option<&str>,
         prefs: &Prefs,
+    ) -> Self {
+        Self::open_as(backend, host, shared, prefs, true)
+    }
+
+    /// `may_auto`: the countdown may run (false for a link opened from a web page or another app).
+    pub fn open_as(
+        backend: &dyn Backend,
+        host: &mut dyn Host,
+        shared: Option<&str>,
+        prefs: &Prefs,
+        may_auto: bool,
     ) -> Self {
         let (text, title) = match shared {
             Some(s) => (Some(s.to_owned()), "Download with BandwidthGoblin"),
@@ -102,6 +131,15 @@ impl Sheet {
             typed: (String::new(), 0.0),
             locked: Vec::new(),
             told_twice: None,
+            may_auto,
+            auto_from: None,
+            auto_stopped: false,
+            auto_note: None,
+            auto_fill: 0.0,
+            auto_added: Vec::new(),
+            opened_at: f64::NAN,
+            pasted: shared.is_some(),
+            start_check: None,
             short: false,
             two_col: false,
         }
@@ -416,6 +454,11 @@ impl Sheet {
             vec2(half, 52.0),
         );
         let mut close_with = None;
+        let counting = self.countdown(&ctx, cx, backend, prefs, kind.as_ref(), &mut close_with);
+        let now_label = match counting {
+            Some(left) => format!("Starting in {} s", left.ceil().max(1.0) as u32),
+            None => "Download now".to_owned(),
+        };
         if ui::pill(
             ui,
             &pal,
@@ -435,7 +478,7 @@ impl Sheet {
             ui,
             &pal,
             now,
-            "Download now",
+            &now_label,
             15.0,
             PillStyle::Main,
             valid,
@@ -445,6 +488,11 @@ impl Sheet {
         .clicked()
         {
             close_with = Some(true);
+        }
+        // The button fills up as the countdown runs.
+        if counting.is_some() && self.auto_fill > 0.0 {
+            let fill = Rect::from_min_size(now.min, vec2(now.width() * self.auto_fill, now.height()));
+            ui.painter().with_clip_rect(fill).rect_filled(now, 26.0, pal.bg.gamma_multiply(0.22));
         }
 
         // The grab handle; dragging it down follows the finger, far enough closes.
@@ -498,20 +546,7 @@ impl Sheet {
             }
             // Networks and video are this download's own; the folder is still for all (the
             // engine has one), kept as the new default if the add works.
-            let usable: Vec<&str> = cx.nets.iter().filter(|n| !self.locked.contains(&n.id)).map(|n| n.id.as_str()).collect();
-            let on: Vec<String> = usable.iter().filter(|id| !self.off.iter().any(|o| o == *id)).map(|id| id.to_string()).collect();
-            // Every network switched off for it: it is added and waits, using no data, until it
-            // is given one (Use every network on its details page). The engine reads an empty list
-            // as "any network", so a placeholder that matches none stands for "none".
-            let networks = if on.is_empty() && !usable.is_empty() {
-                Some(vec![crate::model::NO_NETWORK.to_owned()])
-            } else {
-                (on.len() < usable.len()).then(|| on.clone())
-            };
-            let choices = Choices {
-                networks,
-                video: ((self.quality, self.sound_only) != (prefs.quality, prefs.sound_only)).then_some((self.quality, self.sound_only)),
-            };
+            let choices = self.choices(cx, prefs);
             let mut trial = prefs.clone();
             if let Some(f) = &self.folder {
                 trial.folder = f.clone();
@@ -523,6 +558,9 @@ impl Sheet {
                 match backend.add_with(&url, start_now, &choices) {
                     Ok(id) => {
                         host.download_added(id, &trial.folder);
+                        if self.auto_fill >= 1.0 {
+                            self.auto_added.push(id);
+                        }
                         // The rest of a multi-link paste goes in with the same choices; one the
                         // engine refuses (already there, say) is skipped.
                         for more in std::mem::take(&mut self.more) {
@@ -546,6 +584,112 @@ impl Sheet {
             cx.busy = true;
         }
         Out::Stay
+    }
+
+    /// This download's own networks and video choices, as they are set in the sheet.
+    fn choices(&self, cx: &Cx, prefs: &Prefs) -> Choices {
+        let usable: Vec<&str> = cx.nets.iter().filter(|n| !self.locked.contains(&n.id)).map(|n| n.id.as_str()).collect();
+        let on: Vec<String> = usable.iter().filter(|id| !self.off.iter().any(|o| o == *id)).map(|id| id.to_string()).collect();
+        // Every network switched off for it: it is added and waits, using no data, until it
+        // is given one (Use every network on its details page). The engine reads an empty list
+        // as "any network", so a placeholder that matches none stands for "none".
+        let networks = if on.is_empty() && !usable.is_empty() {
+            Some(vec![crate::model::NO_NETWORK.to_owned()])
+        } else {
+            (on.len() < usable.len()).then(|| on.clone())
+        };
+        Choices {
+            networks,
+            video: ((self.quality, self.sound_only) != (prefs.quality, prefs.sound_only)).then_some((self.quality, self.sound_only)),
+        }
+    }
+
+    /// Runs the countdown: Some(seconds left) while it runs. At the end it sets `close_with` (start
+    /// now). Any touch, scroll or key stops it for good (a paste starts it again).
+    fn countdown(&mut self, ctx: &egui::Context, cx: &mut Cx, backend: &mut dyn Backend, prefs: &Prefs, kind: Option<&Kind>, close_with: &mut Option<bool>) -> Option<f64> {
+        self.auto_note = None;
+        if prefs.auto_start == 0 || !self.may_auto || !self.open || !self.pasted {
+            return None;
+        }
+        if self.opened_at.is_nan() {
+            self.opened_at = cx.now;
+        }
+        let url = self.link();
+        kind?;
+        if !self.more.is_empty() {
+            self.auto_note = Some(("Several links · press Download to add them all".to_owned(), false));
+            self.auto_from = None;
+            return None;
+        }
+        // The engine's rules (shared with the computers), asked again when the link or the choices
+        // change, and every 0.4 s while it still looks the link up.
+        let key = format!("{url}|{}|{}|{:?}|{:?}", self.quality, self.sound_only, self.off, self.folder);
+        let stale = match &self.start_check {
+            Some((k, check, at)) => *k != key || (*check == crate::model::StartCheck::Looking && cx.now - at > 0.4),
+            None => true,
+        };
+        if stale {
+            let choices = self.choices(cx, prefs);
+            self.start_check = Some((key, backend.may_start(&url, &choices), cx.now));
+        }
+        match self.start_check.as_ref().map(|(_, c, _)| c.clone()) {
+            Some(crate::model::StartCheck::Yes) => {}
+            Some(crate::model::StartCheck::Ask(why)) => {
+                self.auto_note = Some((why, false));
+                self.auto_from = None;
+                return None;
+            }
+            _ => {
+                // Still looking: no countdown before what it is (and how big) is known.
+                self.auto_from = None;
+                ctx.request_repaint_after(std::time::Duration::from_millis(420));
+                return None;
+            }
+        }
+        if self.auto_stopped {
+            self.auto_note = Some(("Waiting for you".to_owned(), false));
+            return None;
+        }
+        // Touched after it opened (the tap that opened it doesn't count): it waits for the user.
+        let touched = cx.now - self.opened_at > 0.15
+            && ctx.input(|i| {
+                i.pointer.any_pressed()
+                    || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::MouseWheel { .. }))
+            });
+        if touched {
+            self.auto_stopped = true;
+            self.auto_from = None;
+            self.auto_fill = 0.0;
+            self.auto_note = Some(("Waiting for you".to_owned(), false));
+            return None;
+        }
+        if backend.check(&url).is_none() {
+            return None;
+        }
+        // Twice as long with motion turned down (the phone's setting or Performance mode).
+        let secs = prefs.auto_start as f64 * if cx.motion { 1.0 } else { 2.0 };
+        let from = match &self.auto_from {
+            Some((t, u)) if *u == url => *t,
+            _ => {
+                self.auto_from = Some((cx.now, url.clone()));
+                cx.now
+            }
+        };
+        let left = secs - (cx.now - from);
+        if left <= 0.0 {
+            self.auto_fill = 1.0;
+            *close_with = Some(true);
+            return Some(0.0);
+        }
+        self.auto_fill = (1.0 - left / secs) as f32;
+        self.auto_note = Some((format!("Starting in {} s · touch to wait", left.ceil() as u32), true));
+        // Smooth fill with motion; once a second without.
+        if cx.motion {
+            cx.busy = true;
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.fract().max(0.05)));
+        }
+        Some(left)
     }
 
     /// Everything inside the sheet; returns Some(start now?) when a button adds the download.
@@ -611,6 +755,8 @@ impl Sheet {
             self.more.clear();
             self.from_clipboard = false;
             self.error = None;
+            // A link typed by hand never starts by itself.
+            self.pasted = false;
         }
         if has {
             if ui::pill(
@@ -630,6 +776,7 @@ impl Sheet {
                 self.more.clear();
                 self.from_clipboard = false;
                 self.error = None;
+                self.pasted = false;
             }
         } else if ui::pill(
             ui,
@@ -657,6 +804,11 @@ impl Sheet {
             if !links.is_empty() {
                 self.url = links.remove(0);
                 self.more = links;
+                // Pasting is the go-ahead: the countdown starts again for the new link.
+                self.pasted = true;
+                self.auto_stopped = false;
+                self.auto_from = None;
+                self.opened_at = cx.now;
             }
         }
         if let Some(b) = file_button {
@@ -679,6 +831,8 @@ impl Sheet {
                 0.0,
                 r - l,
             );
+        } else if let Some((note, live)) = self.auto_note.as_ref().filter(|_| valid) {
+            draw::text_ex(&p, pos2(l + 4.0, note_y), Align2::LEFT_CENTER, note, 12.0, Weight::Medium, if *live { pal.ink } else { pal.muted }, 0.0, r - l);
         } else if valid && (self.from_clipboard || !self.more.is_empty()) {
             let note = match self.more.len() {
                 0 => "From your clipboard · ready to download".to_owned(),
@@ -1156,3 +1310,4 @@ fn links_in(backend: &dyn Backend, text: Option<&str>) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
+
