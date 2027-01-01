@@ -1,0 +1,23 @@
+{
+  "summary": {
+    "en-US": "Send links and downloads from Firefox for Android straight to the BandwidthGoblin download manager app. No servers, no tracking."
+  },
+  "description": {
+    "en-US": "Send to BandwidthGoblin hands links to the BandwidthGoblin download manager app on your Android phone, so you never have to copy a link, open the app and paste it.\n\n<b>Send this page</b>\nOpen the extension from the menu (⋮ → Extensions → Send to BandwidthGoblin) and tap Send. The page's address opens in BandwidthGoblin, ready to download.\n\n<b>Catch downloads (optional, one site at a time)</b>\nTurn on \"Catch downloads on this site\" and file links you tap there (zip, apk, mp4, pdf, iso and more) go to BandwidthGoblin instead of Firefox's own downloader. It is off everywhere until you turn it on, and Firefox asks for permission for that one site only. Turn the switch off and the permission is removed.\n\n<b>Privacy</b>\n- No network requests, no analytics, no remote code, no storage of links or history.\n- A link goes only to the BandwidthGoblin app on your own device, and only when you tap Send or tap a file link on a site where you turned catching on.\n- Firefox lists \"browsing activity\" because the link you send leaves Firefox for the app. It never leaves your phone.\n\n<b>Requirements</b>\nFirefox for Android 142 or newer, and the BandwidthGoblin app installed. Without the app there is nothing to send links to."
+  },
+  "categories": {
+    "android": [
+      "other"
+    ],
+    "firefox": [
+      "download-management"
+    ]
+  },
+  "version": {
+    "license": "all-rights-reserved",
+    "approval_notes": "Companion extension for the developer's own Android download manager app, BandwidthGoblin (package io.github.artsbyankit.bandwidthgoblin). The popup reads the current tab URL (activeTab only) and opens bandwidthgoblin://add?url=<percent-encoded URL> with tabs.update, which Android hands to the app. No network requests, no storage, no remote code. The optional host permission *://*/* is never requested for all sites: the popup's 'Catch downloads on <site>' switch calls permissions.request for that one site and registers catch.js there. catch.js only looks at a link the user taps and sends it to the app if it is a file link. Turning the switch off removes the permission. data_collection_permissions is browsingActivity because the sent URL leaves Firefox for another app on the same device. Plain unminified JavaScript, no build step, no dependencies. To test without the app, Android shows that no app can open the link.",
+    "release_notes": {
+      "en-US": "- Turning \"Catch downloads\" off now also applies to pages you return to with Back.\n- Only real taps are caught, so a website can't trigger the app prompt by itself.\n- Sets a minimum version for Firefox on computers (140)."
+    }
+  }
+}

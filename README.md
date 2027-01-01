@@ -129,6 +129,8 @@ On Windows, in PowerShell: `Get-FileHash BandwidthGoblin-windows-x64.zip`.
 
 It hands the downloads your browser starts to the app, and finds the files of posts a site shows only to you. It isn't in any store: load the [extension](extension) folder by hand, as [its page](extension/README.md) explains. One for Firefox on Android is coming soon.
 
+On Android, [Send to BandwidthGoblin](extension-android) does the same job for Firefox for Android: it sends the page you're on, or file links on sites you choose, to the app.
+
 ## What it does
 
 - Downloads one file over several networks at once, with pause, resume (also after a restart), a queue, a total speed limit, and a speed limit and a monthly data limit for each network (not counted while a VPN carries the traffic)
@@ -170,6 +172,7 @@ cargo test --workspace
 | `crates/bg-desktop` | the desktop app |
 | `android` | the Android app, on the same engine |
 | `extension` | the browser extension |
+| `extension-android` | the Firefox for Android extension |
 | `scripts` | make the installers |
 
 ## Licence
